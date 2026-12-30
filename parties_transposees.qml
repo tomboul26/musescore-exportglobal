@@ -9,22 +9,25 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import MuseScore 3.0
+import FileIO 3.0
 import "parties_transposees.js" as P
 
 MuseScore {
     id: plugin
-    version: "1.3.3"
+    version: "1.4.0"
     title: "Export global – Parties transposées"
     description: "Edit the transposed parts exported by Export global (stored in the score properties). / Modifier les parties transposées exportées par Export global (enregistrées dans les propriétés de la partition)."
     pluginType: "dialog"
     requiresScore: true
-    width: 820
+    width: 1060
     height: 560
 
     property bool fr: String(Qt.uiLanguage || Qt.locale().name).substring(0, 2) === "fr"
     function t(f, e) { return fr ? f : e }
 
+    property var graves: P.GRAVES       // menu des notes les plus graves (parties_config.json)
     property var parties: []          // {titre, instrument, cle, valeur, erreur}
+    ListModel { id: orphelines }      // propriétés qui ne désignent plus aucun instrument {nom, valeur, supprimer}
     property string alerte: ""
 
     property alias modele: lignes
@@ -51,7 +54,34 @@ MuseScore {
         return res;
     }
 
+    // liste « notes_graves » de parties_config.json (à côté du plugin) ; sinon liste intégrée
+    FileIO { id: fichierConfig }
+    function chargerGraves() {
+        try {
+            var url = Qt.resolvedUrl("parties_config.json").toString();
+            var chemin = decodeURIComponent(url.replace(/^file:\/\//, ""));
+            if (/^\/[A-Za-z]:/.test(chemin))
+                chemin = chemin.substring(1);                  // Windows : « /C:/… » -> « C:/… »
+            fichierConfig.source = chemin;
+            var texte = fichierConfig.read();
+            var liste = P.gravesDepuisConfig(texte);
+            if (liste)
+                graves = liste;
+            // propriétés orphelines relevées par le dernier export global de cette partition
+            orphelines.clear();
+            var o = (JSON.parse(texte).proprietes_orphelines || {})[curScore.scoreName] || [];
+            for (var i = 0; i < o.length; i++) {
+                var v = curScore.metaTag(o[i]);
+                if (v && String(v).trim())
+                    orphelines.append({nom: o[i], valeur: String(v), supprimer: true});
+            }
+        } catch (err) {
+            console.log("Parties transposées : parties_config.json illisible", err);
+        }
+    }
+
     function charger() {
+        chargerGraves();
         lignes.clear();
         var extraits = nomsDesExtraits();
         var liste = [];
@@ -93,11 +123,12 @@ MuseScore {
                            info: (instrument !== titre ? instrument : "")
                                  + (lu.erreur ? (instrument !== titre ? " — " : "")
                                     + t("propriété non comprise : ", "property not understood: ") + lu.erreur : ""),
-                           nom: "", ton: 0, cle: 0, oct: 0});
+                           nom: "", ton: 0, cle: 0, oct: 0, basse: "", grave: ""});
             for (var k = 0; k < lu.lignes.length; k++) {
                 var l = lu.lignes[k];
                 lignes.append({genre: "ligne", pidx: liste.length - 1, titre: "", info: "",
-                               nom: l.nom, ton: l.ton, cle: l.cle, oct: l.oct});
+                               nom: l.nom, ton: l.ton, cle: l.cle, oct: l.oct, basse: l.basse,
+                               grave: l.basse.indexOf(" ") > 0 ? l.basse.substring(l.basse.indexOf(" ") + 1) : ""});
             }
         }
         parties = liste;
@@ -110,8 +141,15 @@ MuseScore {
         while (i < lignes.count && lignes.get(i).genre === "ligne")
             i++;
         var pidx = lignes.get(indexEntete).pidx;
-        lignes.insert(i, {genre: "ligne", pidx: pidx, titre: "", info: "", nom: "", ton: 0, cle: 0, oct: 0});
+        lignes.insert(i, {genre: "ligne", pidx: pidx, titre: "", info: "", nom: "", ton: 0, cle: 0, oct: 0, basse: "", grave: ""});
         verifier();
+    }
+
+    // case « basse » et note la plus grave -> propriété « basse » / « basse lab0 »
+    function majBasse(i, coche, note) {
+        note = (note || "").trim();
+        lignes.setProperty(i, "grave", note);
+        lignes.setProperty(i, "basse", coche ? (note ? "basse " + note : "basse") : "");
     }
 
     function supprimer(i) {
@@ -124,7 +162,7 @@ MuseScore {
         for (var i = 0; i < lignes.count; i++) {
             var l = lignes.get(i);
             if (l.genre === "ligne" && l.pidx === pidx)
-                res.push({nom: l.nom, ton: l.ton, cle: l.cle, oct: l.oct});
+                res.push({nom: l.nom, ton: l.ton, cle: l.cle, oct: l.oct, basse: l.basse});
         }
         return res;
     }
@@ -149,6 +187,11 @@ MuseScore {
                         "The name \"%1\" must not contain \"=\" or \";\".").arg(l.nom);
                 break;
             }
+            if (l.basse && P.noteInvalide(l.grave)) {
+                msg = t("Note la plus grave « %1 » non comprise : écrire par exemple lab0 (do3 = do central) ou Ab1 (C4 = do central).",
+                        "Lowest note \"%1\" not understood: write e.g. Ab1 (C4 = middle C) or lab0 (do3 = middle C).").arg(l.grave);
+                break;
+            }
             var n = P.nomFinal(parties[l.pidx].base, l, fr);
             if (vus[n.toLowerCase()]) {
                 msg = t("Deux parties s'appelleraient « %1 » : changez un des noms.",
@@ -169,10 +212,20 @@ MuseScore {
         for (var i = 0; i < parties.length; i++) {
             var p = parties[i];
             var valeur = P.ecrire(lignesDe(i), fr);
-            // on ne réécrit que ce qui a changé (la mise en forme d'origine est gardée sinon)
-            if (valeur !== P.ecrire(P.lire(p.valeur).lignes, fr))
+            // propriété rangée sous un ancien nom (« Trombone » pour la partie « Voix 2 Ut ») :
+            // elle passe sous le nom de la partie, l'ancienne est vidée
+            var renommer = p.cle !== p.titre && p.valeur && !(String(curScore.metaTag(p.titre) || "").trim());
+            if (renommer) {
+                curScore.setMetaTag(p.titre, valeur);
+                curScore.setMetaTag(p.cle, "");
+            } else if (valeur !== P.ecrire(P.lire(p.valeur).lignes, fr)) {
+                // on ne réécrit que ce qui a changé (la mise en forme d'origine est gardée sinon)
                 curScore.setMetaTag(p.cle, valeur);
+            }
         }
+        for (i = 0; i < orphelines.count; i++)
+            if (orphelines.get(i).supprimer)
+                curScore.setMetaTag(orphelines.get(i).nom, "");
         curScore.endCmd();
         quit();
     }
@@ -205,6 +258,8 @@ MuseScore {
             Label { text: t("Tonalité", "Key"); font.bold: true; Layout.preferredWidth: 90 }
             Label { text: t("Clé", "Clef"); font.bold: true; Layout.preferredWidth: 160 }
             Label { text: "Octave"; font.bold: true; Layout.preferredWidth: 100 }
+            Label { text: t("Basse", "Bass"); font.bold: true; Layout.preferredWidth: 50 }
+            Label { text: t("Note la plus grave (réelle)", "Lowest note (concert)"); font.bold: true; Layout.preferredWidth: 190 }
         }
 
         ScrollView {
@@ -289,6 +344,61 @@ MuseScore {
                             valueFromText: function(s) { return parseInt(s, 10) || 0 }
                             onValueModified: lignes.setProperty(index, "oct", value)
                         }
+                        CheckBox {
+                            visible: !rang.entete
+                            Layout.preferredWidth: 50
+                            checked: basse !== ""
+                            ToolTip.visible: hovered
+                            ToolTip.text: t("Transposition « basse » : octave choisie, mais les passages trop graves pour l'instrument (sous %1) montent d'une octave. Repères O+ / O- / O invisibles sur la portée d'origine pour corriger.",
+                                            "\"Bass\" transposition: chosen octave, but passages too low for the instrument (below %1) go up one octave. Invisible O+ / O- / O staff texts on the source staff to adjust.")
+                                          .arg(basse.indexOf(" ") > 0 ? basse.substring(basse.indexOf(" ") + 1) : (fr ? "réb1" : "Db2"))
+                            onToggled: { plugin.majBasse(rang.ligne, checked, grave); plugin.verifier() }
+                        }
+                        // ---- note la plus grave (transposition « basse »)
+                        RowLayout {
+                            visible: !rang.entete
+                            Layout.preferredWidth: 190
+                            spacing: 2
+                            enabled: basse !== ""
+                            TextField {
+                                Layout.preferredWidth: 62
+                                text: grave
+                                placeholderText: fr ? "réb1" : "Db2"
+                                ToolTip.visible: hovered
+                                ToolTip.text: t("Note RÉELLE la plus grave de l'instrument. Vide = réb1 (Db2), le sib grave écrit du sax baryton. En français do3 = do central (lab0) ; avec une lettre, C4 = do central (Ab1).",
+                                                "Lowest CONCERT note of the instrument. Empty = Db2 (réb1), the baritone sax's written low Bb. With a letter, C4 = middle C (Ab1); in French notation do3 = middle C (lab0).")
+                                onTextEdited: { plugin.majBasse(rang.ligne, true, text); plugin.verifier() }
+                            }
+                            Button {
+                                text: "▾"
+                                Layout.preferredWidth: 24
+                                ToolTip.visible: hovered
+                                ToolTip.text: t("Notes les plus graves usuelles", "Usual lowest notes")
+                                onClicked: menuGraves.open()
+                                Menu {
+                                    id: menuGraves
+                                    width: 340
+                                    Repeater {
+                                        model: plugin.graves.length
+                                        MenuItem {
+                                            text: (fr ? plugin.graves[index].fr : plugin.graves[index].en) + " : "
+                                                  + P.nomHauteur(plugin.graves[index].note, fr)
+                                            onTriggered: {
+                                                plugin.majBasse(rang.ligne, true, P.nomHauteur(plugin.graves[index].note, fr));
+                                                plugin.verifier()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: P.noteInvalide(grave) ? "?" : P.noteTropGrave(grave)
+                                      ? P.equivalent(grave) + t(" ⚠ trop grave", " ⚠ too low") : P.equivalent(grave)
+                                color: P.noteInvalide(grave) || P.noteTropGrave(grave) ? "#b00020" : "#666666"
+                                elide: Text.ElideRight
+                            }
+                        }
                         Label {
                             visible: !rang.entete
                             text: { nom; ton; cle; return apercu(index) }
@@ -306,6 +416,21 @@ MuseScore {
                         }
                     }
                 }
+            }
+        }
+
+        Label {
+            visible: orphelines.count > 0
+            text: t("Propriétés qui ne désignent plus aucun instrument (relevées par le dernier export) :",
+                    "Properties that no longer match any instrument (found by the last export):")
+            font.bold: true
+        }
+        Repeater {
+            model: orphelines
+            delegate: CheckBox {
+                text: t("Supprimer « %1 » (%2)", "Delete \"%1\" (%2)").arg(nom).arg(valeur)
+                checked: supprimer
+                onToggled: orphelines.setProperty(index, "supprimer", checked)
             }
         }
 

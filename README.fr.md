@@ -100,6 +100,7 @@ Lors d'un export limité à certains instruments, les fichiers des autres instru
 
 - **+** à côté d'une partie ajoute une partie transposée tirée de cet instrument ;
 - pour chacune : **nom** de la partie (vide = automatique), **tonalité**, **clé** et **octave** dans des listes ;
+- case **Basse** et **note la plus grave (réelle)** : voir « Transposition basse » ci-dessous. La note se tape (`lab0` ou `Ab1`) ou se choisit dans le menu **▾** (sax baryton, sax basse, clarinette basse…). L'équivalent dans l'autre notation s'affiche à côté, en rouge si la note est invraisemblablement grave ; vide = réb1 (Db2) ;
 - le nom final de chaque partie s'affiche à droite ; deux parties du même nom sont signalées ;
 - **✕** supprime une partie transposée, **Enregistrer** écrit le tout dans les propriétés de la partition (annulable avec Ctrl+Z).
 
@@ -131,6 +132,7 @@ Elles se déclarent **dans la partition elle-même**, dans *Fichier > Propriét�
 | **Tonalité** (1er mot) | `Ut`/`Do`/`C`, `Sib`/`Bb`, `Mib`/`Eb`, `Fa`/`F`, `La`/`A`, `Sol`/`G` |
 | **Clé** | `sol`, `fa`, `ut3`, `ut4`. Clés octaviées : `sol8`, `fa8` (8 plus bas), `sol15`, `fa15` (15 plus bas) |
 | **Octave** | `+1`, `+2`, `-1`… en plus de la transposition de l'instrument |
+| **basse** (facultatif) | `basse` ou `basse lab0` : voir « Transposition basse » ci-dessous |
 
 - Le premier mot est toujours la tonalité. « Sol fa » veut donc dire : instrument en Sol, clé de fa.
 - Avec « Nom = … », la partie porte exactement ce nom (« Sax alto = Mib sol » donne « Sax alto »). Sans nom, celui de l'instrument est complété automatiquement par la tonalité et la clé, par exemple « Trombone Bb clef de sol ». Si la tonalité ou la clé figure déjà dans le nom (« Basse Bb »), elle n'est pas répétée. Avec `"clef_dans_nom": false`, la clé n'est pas ajoutée au nom.
@@ -147,8 +149,32 @@ Elles se déclarent **dans la partition elle-même**, dans *Fichier > Propriét�
 | Basse Sib (tuba, sousaphone) en clé de sol | `Sib sol +2` |
 | Sax alto, cor alto Mib | `Mib sol` |
 | Sax baryton, basse Mib en clé de sol | `Mib sol +1` |
+| Sax basse (d'après une voix de tuba) | `Sib sol +2 basse lab0` |
 | Cor | `Fa sol` |
 | Trombone, euphonium, tuba en clé de fa (sons réels) | `Ut fa` |
+
+### Transposition « basse » (voix de basse pour baryton…)
+
+Une voix de tuba descend souvent plus bas que ce que peut jouer un sax baryton. Plutôt que d'écrire toute la partie une octave plus haut, ajouter le mot `basse` :
+
+```
+baryton basse = Mib sol +1 basse
+```
+
+- La partie est écrite à l'octave indiquée (`+1` = vraie transposition du sax baryton), et **seules les phrases trop graves montent d'une octave**. Le plugin change d'octave de préférence sur un silence, jamais au milieu d'une note liée, et monte une phrase en entier plutôt qu'une note isolée, sans créer de grand saut au milieu d'une phrase. Exception : quand la note trop grave est le bas d'un **saut d'octave** (la la grave après un la), seules les notes du saut montent et la phrase garde sa hauteur. Un début de section (repère, double barre, barre de reprise, D.S.) est l'endroit préféré pour changer de registre.
+- Note réelle la plus grave par défaut : **réb1** (Db2 : le sib grave écrit du sax baryton). Pour une autre limite, écrire la note **réelle** la plus grave après `basse` : `basse lab0` pour un sax basse (son sib grave écrit). En notation française do3 = do central ; avec une lettre (notation anglaise), C4 = do central, donc la même note s'écrit une octave plus haut : `lab0` = `Ab1`, `sib0` = `Bb1`.
+- Alertes dans la fenêtre d'export : note la plus grave invraisemblable (confusion d'octave), et, pour les saxophones (nom contenant « sax », ou « baryton » en Mib), notes écrites sous le sib grave, avec la note `basse` à mettre.
+- La fenêtre d'export indique les mesures montées à l'octave haute.
+
+**Corriger les choix de l'automatique** : sur la portée d'origine (le tuba), ajouter un texte de portée (Ctrl+T), puis le rendre invisible (touche V) :
+
+| Texte | Effet, jusqu'au repère suivant |
+|---|---|
+| `O+` | octave haute |
+| `O-` | octave de base : la phrase n'est pas déplacée, seules les notes trop graves montent, une par une |
+| `O` | retour au choix automatique |
+
+Les repères invisibles ne sont pas imprimés dans les PDF et PNG, et le plugin les retire des parties transposées. Seules les transpositions `basse` en tiennent compte.
 
 **Vérifier la colonne « Tessiture lue »** de la fenêtre d'export. Elle indique les notes extrêmes telles qu'elles seront écrites, en notation française : do3 = do central. Une alerte s'affiche si une partie paraît trop aiguë ou trop grave pour sa clé : c'est souvent un `+1` ou un `-1` à ajouter ou à retirer.
 
@@ -165,9 +191,13 @@ Le fichier `parties_config.json`, dans le dossier du plugin :
 | `"confirmation"` | `false` pour exporter directement, sans fenêtre de confirmation | `true` |
 | `"formats"` | Formats cochés par défaut : `pdfunique`, `pdf`, `png`, `mid`, `mp3` | les derniers utilisés |
 | `"png_dpi"` | Résolution des PNG en dpi (150 : page A4 de 1754 × 1240 px, environ 200 Ko ; 300 pour une impression plus fine) | `150` |
+| `"mise_en_page_conducteur"` | Parties jamais mises en page (non enregistrées dans la partition) : reprendre le format de page, les marges, la taille de portée et l'espacement des systèmes du conducteur au lieu du style par défaut de MuseScore. `false` pour garder le style par défaut | `true` |
 | `"dossier_sortie"` | Nom du dossier d'export | `"{titre} - export"` |
 | `"musescore"` | Chemin de `MuseScore4.exe`, si non trouvé automatiquement | (automatique) |
 | `"voix"` | Parties transposées par défaut, pour les partitions sans propriétés | `{}` |
+| `"sommaire_pdf"` | Sommaire en première page du PDF unique « conducteur et parties » : une ligne par partie avec son numéro de page, cliquable, et les mêmes entrées en signets | `true` |
+| `"paroles_midi"` | Paroles écrites dans le MIDI du conducteur (lecteurs karaoké comme Van Basco) : `"auto"` = la première portée qui a des paroles, ou le nom (ou un morceau du nom) d'un instrument / d'une piste MIDI, `"toutes"` = toutes les portées, `"aucune"` = aucune. Les accents sont réencodés pour les lecteurs Windows, et à chaque passage d'une reprise seul le couplet correspondant est gardé (couplet 1 la première fois, couplet 2 la deuxième…) | `"auto"` |
+| `"notes_graves"` | Menu **▾** de l'éditeur (note la plus grave des transpositions « basse ») : liste de `{"nom": "Sax basse (sib grave écrit)", "nom_en": "Bass sax (written low Bb)", "note": "lab0"}`. La note est la note **réelle**, en `lab0` (do3 = do central) ou `Ab1` (C4 = do central) ; `nom_en` est facultatif. On peut ajouter, retirer ou réordonner les entrées | sax baryton, sax basse, sax ténor, clarinette basse, trombone |
 
 Si le lanceur `pyw` n'est pas trouvé, indiquer le chemin de `pythonw.exe` dans `export_global.qml`, à la ligne `property string python`.
 

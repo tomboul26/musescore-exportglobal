@@ -100,6 +100,7 @@ When only some instruments are exported, the files of the other instruments alre
 
 - **+** next to a part adds a transposed part made from that instrument;
 - for each one: part **name** (empty = automatic), **key**, **clef** and **octave** from lists;
+- **Bass** box and **lowest note (concert)**: see "Bass transposition" below. Type the note (`Ab1` or `lab0`) or pick it from the **▾** menu (baritone sax, bass sax, bass clarinet…). The same note in the other notation is shown next to it, in red if it is implausibly low; empty = Db2 (réb1);
 - the final name of each part is shown on the right; two parts with the same name are flagged;
 - **✕** removes a transposed part, **Save** writes everything to the score properties (undo with Ctrl+Z).
 
@@ -131,6 +132,7 @@ They are declared **in the score itself**, in *File > Score properties*, then **
 | **Key** (first word) | `C`, `Bb`, `Eb`, `F`, `A`, `G`; French names `Ut`/`Do`, `Sib`, `Mib`, `Fa`, `La`, `Sol` also work |
 | **Clef** | `g` or `treble`, `f` or `bass`, `c3` (alto), `c4` (tenor). Octave clefs: `g8vb`, `f8vb` (8 below), `g15mb`, `f15mb` (15 below). French `sol`, `fa`, `ut3`, `ut4`, `sol8`, `fa8`, `sol15`, `fa15` also work |
 | **Octave** | `+1`, `+2`, `-1`… on top of the instrument's transposition |
+| **basse** (optional) | `basse` or `basse Ab1`: see "Bass transposition" below |
 
 - The first word is always the key.
 - With "Name = …", the part gets exactly that name ("Alto sax = Eb g" gives "Alto sax"). Without a name, the instrument name is completed automatically with key and clef, for example "Trombone Bb treble clef". If the key or the clef is already in the name ("Bass Bb"), it is not repeated. Set `"clef_dans_nom": false` to leave the clef out of the name.
@@ -149,6 +151,29 @@ They are declared **in the score itself**, in *File > Score properties*, then **
 | French horn | `F g` |
 | Trombone, euphonium, tuba in bass clef (concert pitch) | `C f` |
 
+### Bass transposition (bass line for baritone sax…)
+
+A tuba line often goes lower than a baritone sax can play. Instead of writing the whole part an octave higher, add the word `basse`:
+
+```
+Bari sax = Eb G +1 basse
+```
+
+- The part is written at the given octave (`+1` = the baritone sax's real transposition), and **only the phrases that are too low go up one octave**. The plugin prefers to switch octave on a rest, never in the middle of a tied note, and moves a whole phrase rather than a single note, without creating a big leap in the middle of a phrase. Exception: when the low note is the bottom of an **octave leap** (low A after an A), only the notes of the leap go up and the phrase keeps its register. The start of a section (rehearsal mark, double bar, repeat bar, D.S.) is the preferred place to change register.
+- Default lowest concert note: **Db2** (the baritone sax's written low Bb). For another limit, write the lowest **concert** note after `basse`: `basse Ab1` for a bass sax (its written low Bb). With a letter, C4 = middle C; in French notation do3 = middle C, so the same note is written one octave lower: `Ab1` = `lab0`, `Bb1` = `sib0`.
+- Warnings in the export window: implausible lowest note (octave mix-up) and, for saxophones (name containing "sax", or "baryton" in Eb), written notes below the low Bb, with the `basse` note to use.
+- The export window lists the bars moved to the upper octave.
+
+**Adjusting the automatic choice**: on the source staff (the tuba), add a staff text (Ctrl+T) and make it invisible (V key):
+
+| Text | Effect, until the next marker |
+|---|---|
+| `O+` | upper octave |
+| `O-` | base octave: the phrase is not moved, only the notes that are too low go up, one by one |
+| `O` | back to the automatic choice |
+
+Invisible markers are not printed in PDFs and PNGs, and the plugin removes them from the transposed parts. Only `basse` transpositions use them.
+
 **Check the Written range column** in the export window. It shows the lowest and highest notes as they will be written (C4 = middle C). A warning appears when a part looks too high or too low for its clef; this usually means a `+1` or `-1` should be added or removed.
 
 ---
@@ -164,8 +189,12 @@ The `parties_config.json` file, in the plugin folder:
 | `"confirmation"` | `false` to export straight away, without the confirmation window | `true` |
 | `"formats"` | Formats checked by default: `pdfunique`, `pdf`, `png`, `mid`, `mp3` | last used |
 | `"png_dpi"` | PNG resolution in dpi (150: A4 page of 1754 × 1240 px, about 200 KB; 300 for finer printing) | `150` |
+| `"mise_en_page_conducteur"` | Parts never laid out (not saved in the score): use the full score's page size, margins, staff size and system spacing instead of MuseScore's default style. `false` to keep the default style | `true` |
 | `"dossier_sortie"` | Export folder name (`{titre}` = score title) | `"{titre} - export"` |
 | `"musescore"` | Path to `MuseScore4.exe`, if not found automatically | (automatic) |
+| `"sommaire_pdf"` | Contents page at the start of the single "score and parts" PDF: one clickable line per part with its page number, plus the same entries as bookmarks | `true` |
+| `"paroles_midi"` | Lyrics written into the score MIDI (karaoke players such as Van Basco): `"auto"` = the first staff that has lyrics, or the name (or part of the name) of an instrument / MIDI track, `"toutes"` = all staves, `"aucune"` = none. Accents are re-encoded for Windows players, and on each pass of a repeat only the matching verse is kept (verse 1 the first time, verse 2 the second…) | `"auto"` |
+| `"notes_graves"` | The editor's **▾** menu (lowest note of "basse" transpositions): list of `{"nom": "Sax basse (sib grave écrit)", "nom_en": "Bass sax (written low Bb)", "note": "lab0"}`. The note is the **concert** note, as `Ab1` (C4 = middle C) or `lab0` (do3 = middle C); `nom_en` is optional. Entries can be added, removed or reordered | baritone sax, bass sax, tenor sax, bass clarinet, trombone |
 | `"voix"` | Default transposed parts, for scores without properties | `{}` |
 
 If the `pyw` launcher is not found, put the path to `pythonw.exe` in `export_global.qml`, on the `property string python` line.

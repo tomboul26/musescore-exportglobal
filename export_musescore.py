@@ -28,6 +28,7 @@ GIT : https://github.com/tomboul26/musescore-exportglobal
 
 import base64
 import copy
+from fractions import Fraction
 import json
 import os
 import platform
@@ -37,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import struct
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -232,10 +234,19 @@ def analyser_propriete(instrument, valeur):
         nom = None
         if "=" in morceau:
             nom, morceau = [x.strip() for x in morceau.split("=", 1)]
-        ton, cle, octave = None, "G", 0
+        ton, cle, octave, basse = None, "G", 0, None
+        apres_basse = False
         for mot in morceau.replace(",", " ").split():
             m = sans_accent(mot)
-            if ton is None and ALIAS_TONALITES.get(m, m) in TONALITES:   # 1er mot = tonalité
+            if apres_basse and hauteur_note(m) is not None:            # « basse mib1 » : note la plus grave
+                basse = hauteur_note(m)
+                apres_basse = False
+                continue
+            apres_basse = False
+            if m == "basse":                      # pas « bass » : clé de fa en anglais
+                basse = LIMITE_BASSE
+                apres_basse = True
+            elif ton is None and ALIAS_TONALITES.get(m, m) in TONALITES:   # 1er mot = tonalité
                 ton = ALIAS_TONALITES.get(m, m)
             elif m in CLES:                          # ensuite « sol », « fa »… = clé
                 cle = CLES[m]
@@ -252,8 +263,215 @@ def analyser_propriete(instrument, valeur):
         # nom donné dans la propriété (« Sax alto = Mib sol ») : gardé tel quel ;
         # sinon nom de l'instrument complété par la tonalité et la clé
         nom = nom if nom else nom_complet(instrument, ton, cle)
-        resultat.append({"nom": nom, "tonalite": ton, "octave": octave, "clef": cle})
+        d = {"nom": nom, "tonalite": ton, "octave": octave, "clef": cle}
+        if basse is not None:
+            d["basse"] = basse
+        resultat.append(d)
     return resultat
+
+
+# ---------------------------------------------------------------------------
+#  Transposition « basse » : octave de base, sauf les phrases trop graves
+# ---------------------------------------------------------------------------
+LIMITE_BASSE = 37            # note réelle la plus grave par défaut : Db2 (sib grave écrit du sax baryton)
+PLANCHER_VENTS = 28          # E1 : plus grave que tout instrument à vent courant (sax basse : Ab1, tuba : E1)
+SIB_GRAVE_SAX = 58           # sib grave ÉCRIT de tous les saxophones (Bb3)
+
+
+def est_saxophone(d):
+    """sax (d'après le nom), ou « baryton » en Mib = sax baryton (le baryton cuivre est en Sib)"""
+    nom = sans_accent(d.get("nom", ""))
+    return "sax" in nom or ("baryton" in nom and d.get("tonalite") == "mib")
+_PC_FR = {"do": 0, "re": 2, "mi": 4, "fa": 5, "sol": 7, "la": 9, "si": 11}
+_PC_EN = {"c": 0, "d": 2, "e": 4, "f": 5, "g": 7, "a": 9, "b": 11}
+_ALT = {"": 0, "#": 1, "b": -1, "x": 2, "bb": -2}
+
+
+def hauteur_note(mot):
+    """« réb1 » (do3 = do central) ou « Db2 » (C4 = do central) -> hauteur MIDI, sinon None."""
+    m = re.fullmatch(r"(do|re|mi|fa|sol|la|si)(#|bb|b|x)?(-?\d)", mot)
+    if m:
+        return 12 * (int(m.group(3)) + 2) + _PC_FR[m.group(1)] + _ALT[m.group(2) or ""]
+    m = re.fullmatch(r"([a-g])(#|bb|b|x)?(-?\d)", mot)
+    if m:
+        return 12 * (int(m.group(3)) + 1) + _PC_EN[m.group(1)] + _ALT[m.group(2) or ""]
+    return None
+
+
+def nom_hauteur(midi):
+    if LANGUE == "fr":
+        return ["do", "réb", "ré", "mib", "mi", "fa", "fa#", "sol", "lab", "la", "sib", "si"][midi % 12] + str(midi // 12 - 2)
+    return ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"][midi % 12] + str(midi // 12 - 1)
+
+
+_DUREES = {"long": Fraction(4), "breve": Fraction(2), "whole": Fraction(1), "half": Fraction(1, 2),
+           "quarter": Fraction(1, 4), "eighth": Fraction(1, 8), "16th": Fraction(1, 16),
+           "32nd": Fraction(1, 32), "64th": Fraction(1, 64), "128th": Fraction(1, 128)}
+_NOTES_ORNEMENT = {"acciaccatura", "appoggiatura", "grace4", "grace16", "grace32",
+                   "grace8after", "grace16after", "grace32after"}
+REPERES_OCTAVE = {"O+": "haut", "O-": "bas", "O": None}
+
+
+def parcourir_portee(staff):
+    """Accords et silences de chaque voix, dans l'ordre, avec leur position (mesure, temps),
+    et repères d'octave (textes de portée « O+ », « O- », « O »)."""
+    voix, reperes = {}, []
+    numero = 0
+    mesures = [x for x in staff.findall("Measure")
+               if x.find("multiMeasureRest") is None]      # pause multi-mesures d'une partie : doublon
+    for idx, mesure in enumerate(mesures):
+        if mesure.find("irregular") is None:           # mesure exclue de la numérotation
+            numero += 1
+        for iv, v in enumerate(mesure.findall("voice")):
+            t, tuplets = Fraction(0), []
+            for el in list(v):
+                no = (idx, t, max(1, numero))           # position : ordre, temps, n° affiché
+                if el.tag == "location" and el.findtext("fractions"):
+                    t += Fraction(el.findtext("fractions"))
+                elif el.tag == "Tuplet":
+                    tuplets.append(Fraction(int(el.findtext("normalNotes")), int(el.findtext("actualNotes"))))
+                elif el.tag == "endTuplet" and tuplets:
+                    tuplets.pop()
+                elif el.tag == "StaffText":
+                    texte = re.sub(r"\s", "", "".join(el.find("text").itertext()) if el.find("text") is not None else "")
+                    texte = texte.upper().replace("0", "O")
+                    if texte in REPERES_OCTAVE:
+                        reperes.append((no, REPERES_OCTAVE[texte], el, v))
+                elif el.tag in ("Chord", "Rest"):
+                    if el.tag == "Chord" and any(el.find(g) is not None for g in _NOTES_ORNEMENT):
+                        d = Fraction(0)
+                    elif el.findtext("durationType") == "measure":
+                        d = Fraction(el.findtext("duration") or "1")
+                    else:
+                        d = _DUREES.get(el.findtext("durationType"), Fraction(1, 4))
+                        d *= 2 - Fraction(1, 2 ** int(el.findtext("dots") or 0))
+                        for r in tuplets:
+                            d *= r
+                    voix.setdefault(iv, []).append((no, el if el.tag == "Chord" else None))
+                    t += d
+    reperes.sort(key=lambda x: x[0])
+    return voix, reperes
+
+
+def lie_au_suivant(accord):
+    for n in accord.findall("Note"):
+        if n.find("Tie") is not None:
+            return True
+        for sp in n.findall("Spanner"):
+            if sp.get("type") == "Tie" and sp.find("next") is not None:
+                return True
+    return False
+
+
+def debuts_sections(staff):
+    """Mesures (ordre, comme parcourir_portee) qui commencent une section : repère, segno/coda,
+    barre de reprise, ou mesure qui suit une double barre, une reprise ou un saut (D.S.…)."""
+    mesures = [x for x in staff.findall("Measure") if x.find("multiMeasureRest") is None]
+    res = set()
+    for idx, m in enumerate(mesures):
+        tags = {el.tag for el in m.iter()}
+        debut = m.find("startRepeat") is not None or bool(tags & {"RehearsalMark", "Marker"}) \
+            or any(el.tag == "SystemText" and el.find("frameType") is not None for el in m.iter())
+        if idx:
+            prec = mesures[idx - 1]
+            debut = debut or prec.find("endRepeat") is not None or any(
+                el.tag == "Jump" or (el.tag == "BarLine" and el.findtext("subtype") not in (None, "normal"))
+                for el in prec.iter())
+        if debut:
+            res.add(idx)
+    return res
+
+
+def choisir_octaves(staff, limite, sections=None):
+    """Choisit, accord par accord, l'octave de base (0) ou une octave au-dessus (1).
+    Automatique : le plus bas possible, en changeant d'octave de préférence sur un silence et
+    jamais sur une note liée ; un début de section (repère, double barre, reprise) est le meilleur
+    endroit pour changer de registre. Repères jusqu'au repère suivant : O+ octave haute,
+    O- octave de base (seules les notes trop graves montent, une par une), O automatique.
+    sections : débuts de section supplémentaires (portée du haut du conducteur).
+    -> (accords à monter [(mesure, accord)], alertes, éléments repères)"""
+    voix, reperes = parcourir_portee(staff)
+    sections = debuts_sections(staff) | set(sections or ())
+    COUT_HAUT, BASCULE_SILENCE, BASCULE_LIE = 1, 5, 10
+    # coût d'un changement d'octave selon l'intervalle qu'il crée avec la note précédente :
+    # - unisson ou seconde (la note grave d'un saut d'octave rejoint sa voisine) : presque gratuit,
+    #   seules les notes du saut montent et la phrase reste à sa hauteur ;
+    # - jusqu'à la quarte : comme sur un silence ;
+    # - sixte ou plus (le changement crée un grand saut au milieu de la phrase) : très cher.
+    BASCULE_SAUT, BASCULE_PROCHE, BASCULE_GRAND_SAUT = 1, 5, 20
+    INF = float("inf")
+    hautes, trop_bas = [], set()
+    for evts in voix.values():
+        accords, silence, lie, prec_pos = [], False, False, None
+        for pos, ch in evts:
+            if ch is None:
+                silence = True
+                continue
+            if not ch.findall("Note"):
+                continue
+            mode = None
+            for rp, md, _, _ in reperes:
+                if rp <= pos:
+                    mode = md
+            repere_ici = any((prec_pos is None or rp > prec_pos) and rp <= pos for rp, _, _, _ in reperes) \
+                or (prec_pos is not None and any(prec_pos[0] < sx <= pos[0] for sx in sections))
+            bas = min(int(n.findtext("pitch")) for n in ch.findall("Note"))
+            accords.append((pos, ch, silence, lie, mode, repere_ici, bas))
+            silence, lie, prec_pos = False, lie_au_suivant(ch), pos
+        if not accords:
+            continue
+        # programmation dynamique sur les deux octaves possibles
+        cout, retour = [0.0, 0.0], []
+        for i, (pos, ch, silence, lie, mode, repere_ici, bas) in enumerate(accords):
+            possible = [bas >= limite and mode != "haut", mode != "bas" or bas < limite]
+            nouveau, r = [INF, INF], [0, 0]
+            for k in (0, 1):
+                if not possible[k]:
+                    continue
+                for j in (0, 1):
+                    if i and j != k:
+                        ecart = abs(bas + 12 * k - (accords[i - 1][6] + 12 * j))   # intervalle une fois transposé
+                        if lie:
+                            bascule = INF
+                        elif repere_ici:
+                            bascule = 0
+                        elif ecart <= 2:
+                            bascule = BASCULE_SAUT
+                        elif silence or ecart <= 5:
+                            bascule = BASCULE_SILENCE if silence else BASCULE_PROCHE
+                        else:
+                            bascule = BASCULE_GRAND_SAUT if ecart >= 9 else BASCULE_LIE
+                    else:
+                        bascule = 0
+                    c = cout[j] + bascule + COUT_HAUT * k
+                    if c < nouveau[k]:
+                        nouveau[k], r[k] = c, j
+            if nouveau == [INF, INF]:            # note liée qui ne peut pas suivre : on monte quand même
+                nouveau, r = [INF, min(cout)], [0, 0 if cout[0] <= cout[1] else 1]
+            cout = nouveau
+            retour.append(r)
+        k = 0 if cout[0] <= cout[1] else 1
+        for i in range(len(accords) - 1, -1, -1):
+            pos, ch, _, _, mode, _, bas = accords[i]
+            if k:
+                hautes.append((pos[2], ch))
+                if mode == "bas":
+                    trop_bas.add(pos[2])
+            k = retour[i][k]
+    alertes = []                       # O- : notes trop graves montées une par une, c'est voulu
+    return hautes, alertes, [(el, v) for _, _, el, v in reperes]
+
+
+def zones_mesures(numeros):
+    """[1,2,3,7,8] -> « m1–3, m7–8 »"""
+    numeros = sorted(set(numeros))
+    zones = []
+    for n in numeros:
+        if zones and n == zones[-1][1] + 1:
+            zones[-1][1] = n
+        else:
+            zones.append([n, n])
+    return ", ".join("m%d" % a if a == b else "m%d–%d" % (a, b) for a, b in zones)
 
 
 ERREURS_PROPRIETES = []
@@ -684,8 +902,8 @@ def choisi(cfg, nom):
     return sel is None or cle_nom(nom) in sel
 
 
-def noms_parties_partition(chemin):
-    """Noms des parties tels que MuseScore les exportera (parties enregistrées, sinon une par instrument)."""
+def parties_enregistrees(chemin):
+    """Noms des parties enregistrées dans la partition (dossier Excerpts/), liste vide s'il n'y en a pas."""
     noms = []
     with zipfile.ZipFile(chemin) as z:
         try:
@@ -708,12 +926,60 @@ def noms_parties_partition(chemin):
                         nom = mt.text.strip()
             if nom:
                 noms.append(nom)
-        if not noms:
-            score = ET.fromstring(z.read(fichier_principal(z))).find("Score")
-            for p in score.findall("Part"):
-                if p.findtext("show") != "0":
-                    noms.append((p.findtext("trackName") or nom_instrument(p)).strip())
     return noms
+
+
+def noms_parties_partition(chemin):
+    """Noms des parties tels que MuseScore les exportera (parties enregistrées, sinon une par instrument)."""
+    noms = parties_enregistrees(chemin)
+    if not noms:
+        with zipfile.ZipFile(chemin) as z:
+            score = ET.fromstring(z.read(fichier_principal(z))).find("Score")
+        for p in score.findall("Part"):
+            if p.findtext("show") != "0":
+                noms.append((p.findtext("trackName") or nom_instrument(p)).strip())
+    return noms
+
+
+# réglages de page recopiés du conducteur vers les parties jamais mises en page
+STYLE_PAGE = ("pageWidth", "pageHeight", "pagePrintableWidth",
+              "pageEvenLeftMargin", "pageOddLeftMargin", "pageEvenTopMargin", "pageEvenBottomMargin",
+              "pageOddTopMargin", "pageOddBottomMargin", "pageTwosided", "spatium",
+              "minSystemDistance", "maxSystemDistance", "enableVerticalSpread",
+              "minSystemSpread", "maxSystemSpread", "maxPageFillSpread")
+
+
+def style_page_conducteur(chemin):
+    """Réglages STYLE_PAGE du conducteur (score_style.mss, sinon <Style> du .mscx)."""
+    with zipfile.ZipFile(chemin) as z:
+        if "score_style.mss" in z.namelist():
+            style = ET.fromstring(z.read("score_style.mss")).find("Style")
+        else:
+            style = ET.fromstring(z.read(fichier_principal(z))).find("Score/Style")
+    if style is None:
+        return {}
+    return {t: style.find(t) for t in STYLE_PAGE if style.find(t) is not None}
+
+
+def appliquer_style_page(mscz, reglages):
+    """Remplace la mise en page d'une partie extraite (score_style.mss ET <Style> du .mscx)."""
+    tmp = mscz + ".tmp"
+    with zipfile.ZipFile(mscz) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        principal = fichier_principal(zin)
+        for nom in zin.namelist():
+            donnees = zin.read(nom)
+            if nom in ("score_style.mss", principal):
+                racine = ET.fromstring(donnees)
+                style = racine.find("Style") if nom.endswith(".mss") else racine.find("Score/Style")
+                if style is not None:
+                    for t, el in reglages.items():
+                        ancien = style.find(t)
+                        if ancien is not None:
+                            style.remove(ancien)
+                        style.append(copy.deepcopy(el))
+                    donnees = b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(racine, encoding="utf-8")
+            zout.writestr(zin.getinfo(nom), donnees)
+    os.replace(tmp, mscz)
 
 
 def vider_export(sortie, titre, formats, selection=None):
@@ -778,36 +1044,61 @@ def transposer_partie(src_mscz, dst_mscz, d):
         racine = ET.fromstring(zin.read(principal))
         score = racine.find("Score")
         parts = score.findall("Part")
-        if len(parts) != 1 or len(parts[0].findall("Staff")) != 1:
-            raise SystemExit(T("partie source à plusieurs portées", "source part has several staves"))
-        part = parts[0]
+        # partie à plusieurs portées : toutes sont transposées ; la clef n'est changée que si
+        # toutes les portées ont la même clef (sinon chacune garde la sienne)
+        portees_parts = [(p, st) for p in parts for st in p.findall("Staff")]
+        plusieurs = len(portees_parts) > 1
+
+        def clef_source(p, st):
+            return (st.findtext("defaultClef") or p.findtext("Instrument/clef")
+                    or p.findtext("Instrument/concertClef") or "G").strip()
+        changer_clef = len({clef_source(p, st) for p, st in portees_parts}) == 1
+        # instrument d'origine de chaque partie : sert à reconnaître, dans un changement
+        # d'instrument, le RETOUR à l'instrument transposé (même instrument, ou même clef et
+        # même transposition)
+        signature_source = {}
+        for p, st in portees_parts:
+            signature_source[id(p)] = (p.findtext("Instrument/instrumentId") or "",
+                                       clef_source(p, st),
+                                       int(p.findtext("Instrument/transposeChromatic") or 0))
         # liens vers le conducteur : inutiles dans une partie autonome
         for parent in racine.iter():
             for x in parent.findall("linkedTo"):
                 parent.remove(x)
-        # ---- instrument ----
-        st = part.find("Staff")
-        for t in ("defaultClef", "defaultConcertClef", "defaultTransposingClef"):
-            for x in st.findall(t):
-                st.remove(x)
-        dc = ET.SubElement(st, "defaultClef")
-        dc.text = clef
-        set_tag(part, "trackName", d["nom"])
-        inst = part.find("Instrument")
-        src_d = int(inst.findtext("transposeDiatonic") or 0)
-        src_c = int(inst.findtext("transposeChromatic") or 0)
-        delta_source = interval_en_quintes(-src_d, -src_c) if src_c else 0
-        for t in ("clef", "concertClef", "transposingClef", "transposeDiatonic", "transposeChromatic"):
-            for x in inst.findall(t):
-                inst.remove(x)
-        set_tag(inst, "longName", d["nom"])
-        set_tag(inst, "shortName", d.get("abrege", d["nom"]))
-        set_tag(inst, "trackName", d["nom"])
-        ancre = "instrumentId" if inst.find("instrumentId") is not None else "trackName"
-        if chrom:
-            set_tag(inst, "transposeChromatic", -chrom, apres=ancre)
-            set_tag(inst, "transposeDiatonic", -diat, apres=ancre)
-        set_tag(inst, "clef", clef, apres=ancre)
+        # ---- instrument(s) ----
+        delta_source_part = {}
+        for part in parts:
+            if changer_clef:
+                for st in part.findall("Staff"):
+                    for t in ("defaultClef", "defaultConcertClef", "defaultTransposingClef"):
+                        for x in st.findall(t):
+                            st.remove(x)
+                    dc = ET.SubElement(st, "defaultClef")
+                    dc.text = clef
+            inst = part.find("Instrument")
+            src_d = int(inst.findtext("transposeDiatonic") or 0)
+            src_c = int(inst.findtext("transposeChromatic") or 0)
+            delta_source_part[id(part)] = interval_en_quintes(-src_d, -src_c) if src_c else 0
+            for t in ("transposeDiatonic", "transposeChromatic"):
+                for x in inst.findall(t):
+                    inst.remove(x)
+            if changer_clef:
+                for t in ("clef", "concertClef", "transposingClef"):
+                    for x in inst.findall(t):
+                        inst.remove(x)
+            if not plusieurs:
+                # une seule portée : l'instrument prend le nom de la partie transposée
+                set_tag(part, "trackName", d["nom"])
+                set_tag(inst, "longName", d["nom"])
+                set_tag(inst, "shortName", d.get("abrege", d["nom"]))
+                set_tag(inst, "trackName", d["nom"])
+            ancre = "instrumentId" if inst.find("instrumentId") is not None else "trackName"
+            if chrom:
+                set_tag(inst, "transposeChromatic", -chrom, apres=ancre)
+                set_tag(inst, "transposeDiatonic", -diat, apres=ancre)
+            if changer_clef:
+                set_tag(inst, "clef", clef, apres=ancre)
+        part_de_portee = [p for p, st in portees_parts]
         # ---- titre de la partie ----
         for mt in score.findall("metaTag"):
             if mt.get("name") == "partName":
@@ -816,15 +1107,108 @@ def transposer_partie(src_mscz, dst_mscz, d):
             if txt.findtext("style") == "instrument_excerpt" and txt.find("text") is not None:
                 txt.find("text").text = d["nom"]
         # ---- musique ----
-        controles = []
-        for staff in score.findall("Staff"):
-            premiere = True
-            for mesure in staff.iter("Measure"):
+        controles, messages = [], []
+        for i_portee, staff in enumerate(score.findall("Staff")):
+            delta_source = delta_source_part.get(id(part_de_portee[i_portee]), 0) \
+                if i_portee < len(part_de_portee) else 0
+            # transposition « basse » : phrases trop graves une octave au-dessus ;
+            # les repères O+ / O- / O ne doivent jamais apparaître dans la partie
+            if d.get("basse") is not None:
+                hautes, alertes, reperes = choisir_octaves(staff, d["basse"])
+                for mes, ch in hautes:
+                    for note in ch.findall("Note"):
+                        note.find("pitch").text = str(int(note.findtext("pitch")) + 12)
+                for el, parent in reperes:
+                    parent.remove(el)
+                if hautes:
+                    messages.append(T("octave haute : ", "upper octave: ") + zones_mesures(m for m, _ in hautes))
+                messages.extend("⚠ " + a for a in alertes)
+            part_source = part_de_portee[i_portee] if i_portee < len(part_de_portee) else None
+            sig = signature_source.get(id(part_source), ("", clef, 0))
+
+            def est_retour(ic):
+                ins = ic.find("Instrument")
+                if ins is None:
+                    return False
+                if sig[0] and ins.findtext("instrumentId") == sig[0]:
+                    return True
+                return ((ins.findtext("clef") or "G").strip() == sig[1]
+                        and int(ins.findtext("transposeChromatic") or 0) == sig[2])
+
+            # changements d'instrument : le retour à l'instrument d'origine devient un retour à
+            # l'instrument TRANSPOSÉ (nom, transposition, clef) ; un passage confié à un autre
+            # instrument (ex. voix) garde le sien. Chaque note est écrite pour l'instrument en jeu.
+            etat_principal = (chrom, delta)
+            etat_note, mesures_ic, mesures_retour = {}, set(), set()
+            etat = etat_principal
+            armure_concert, a_inserer = None, []
+            for mesure in staff.findall("Measure"):
+                fin = etat
+                for voix in mesure.findall("voice"):
+                    e = etat
+                    en_attente = []         # armure posée pour le changement d'instrument qui suit
+                    for el in voix:
+                        if el.tag == "InstrumentChange":
+                            avant = e
+                            mesures_ic.add(id(mesure))
+                            ins = el.find("Instrument")
+                            if est_retour(el):
+                                mesures_retour.add(id(mesure))
+                                if ins is not None:
+                                    for t in ("transposeDiatonic", "transposeChromatic"):
+                                        for x in ins.findall(t):
+                                            ins.remove(x)
+                                    ancre_ic = "instrumentId" if ins.find("instrumentId") is not None else "trackName"
+                                    if chrom:
+                                        set_tag(ins, "transposeChromatic", -chrom, apres=ancre_ic)
+                                        set_tag(ins, "transposeDiatonic", -diat, apres=ancre_ic)
+                                    if changer_clef:
+                                        for x in ins.findall("clef"):
+                                            ins.remove(x)
+                                        set_tag(ins, "clef", clef, apres=ancre_ic)
+                                    if not plusieurs:
+                                        set_tag(ins, "longName", d["nom"])
+                                        set_tag(ins, "shortName", d.get("abrege", d["nom"]))
+                                        set_tag(ins, "trackName", d["nom"])
+                                e = etat_principal
+                            else:
+                                ic_c = -int(ins.findtext("transposeChromatic") or 0) if ins is not None else 0
+                                ic_d = -int(ins.findtext("transposeDiatonic") or 0) if ins is not None else 0
+                                e = (ic_c, interval_en_quintes(ic_d, ic_c) if ic_c else 0)
+                            fin = e
+                            for ks_ic in en_attente:
+                                etat_note[id(ks_ic)] = e
+                            if not en_attente and e[1] != avant[1] and armure_concert is not None:
+                                # la transposition change sans armure prévue : on en ajoute une
+                                ks_ic = ET.Element("KeySig")
+                                ET.SubElement(ks_ic, "concertKey").text = str(armure_concert)
+                                ET.SubElement(ks_ic, "forInstrumentChange").text = "1"
+                                etat_note[id(ks_ic)] = e
+                                a_inserer.append((voix, el, ks_ic))
+                            en_attente = []
+                        elif el.tag == "KeySig":
+                            etat_note[id(el)] = e
+                            if el.findtext("concertKey") is not None:
+                                armure_concert = int(el.findtext("concertKey"))
+                            if el.findtext("forInstrumentChange") == "1":
+                                en_attente.append(el)
+                        for n in el.iter("Note"):
+                            etat_note[id(n)] = e
+                etat = fin
+            for voix, ic_el, ks_ic in a_inserer:
+                voix.insert(list(voix).index(ic_el), ks_ic)
+            premiere = changer_clef
+            for mesure in staff.iter("Measure") if changer_clef else ():
                 for voix in mesure.findall("voice"):
                     for c in list(voix.findall("Clef")):
                         if premiere and c.findtext("isHeader") == "1":
                             for t in ("concertClefType", "transposingClefType"):
                                 set_tag(c, t, clef)
+                        elif id(mesure) in mesures_retour:
+                            for t in ("concertClefType", "transposingClefType"):
+                                set_tag(c, t, clef)     # clef du retour à l'instrument transposé
+                        elif id(mesure) in mesures_ic:
+                            pass                       # clef d'un autre instrument : gardée
                         else:
                             voix.remove(c)          # changements de clef en cours de morceau
                 premiere = False
@@ -843,18 +1227,27 @@ def transposer_partie(src_mscz, dst_mscz, d):
             for note in staff.iter("Note"):
                 for x in note.findall("tpc2"):
                     note.remove(x)
+                c_n, d_n = etat_note.get(id(note), etat_principal)
                 tpc = note.find("tpc")
-                if tpc is not None and delta:
+                if tpc is not None and d_n:
                     t2 = ET.Element("tpc2")
-                    t2.text = str(transposer_tpc(int(tpc.text), delta))
+                    t2.text = str(transposer_tpc(int(tpc.text), d_n))
                     note.insert(list(note).index(tpc) + 1, t2)
+                # contrôle : la note écrite correspond à la hauteur + transposition en jeu
+                pitch = int(note.findtext("pitch"))
+                if tpc is not None:
+                    ecrit = int(note.findtext("tpc2")) if note.find("tpc2") is not None else int(tpc.text)
+                    if tpc_vers_classe(int(tpc.text)) != pitch % 12 or tpc_vers_classe(ecrit) != (pitch + c_n) % 12:
+                        raise SystemExit(T("Incohérence de transposition détectée (hauteur %d) – export annulé.",
+                                           "Transposition inconsistency detected (pitch %d) – export cancelled.") % pitch)
             for ks in staff.iter("KeySig"):
                 for x in ks.findall("actualKey"):
                     ks.remove(x)
+                c_k, d_k = etat_note.get(id(ks), etat_principal)
                 ck = ks.find("concertKey")
-                if ck is not None and delta:
+                if ck is not None and d_k:
                     ak = ET.Element("actualKey")
-                    ak.text = str(transposer_armure(int(ck.text), delta))
+                    ak.text = str(transposer_armure(int(ck.text), d_k))
                     ks.insert(list(ks).index(ck) + 1, ak)
             # accords chiffrés : stockés à la hauteur ÉCRITE de la portée -> on les décale aussi
             delta_harm = delta - delta_source
@@ -865,8 +1258,7 @@ def transposer_partie(src_mscz, dst_mscz, d):
                             el = info.find(t)
                             if el is not None and el.text and el.text.strip().lstrip("-").isdigit():
                                 el.text = str(transposer_tpc(int(el.text), delta_harm))
-            controles.append((staff, chrom, delta))
-        verifier(controles)
+        # (contrôle de cohérence fait note par note ci-dessus)
         donnees = b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(racine, encoding="utf-8")
         with zipfile.ZipFile(dst_mscz, "w", zipfile.ZIP_DEFLATED) as zout:
             for nom in zin.namelist():
@@ -874,19 +1266,396 @@ def transposer_partie(src_mscz, dst_mscz, d):
                     zout.writestr(nom, donnees)
                 elif not nom.startswith("Thumbnails/"):
                     zout.writestr(zin.getinfo(nom), zin.read(nom))
+    return messages
 
 
-def noms_instrument_partie(mscz):
+# ---------------------------------------------------------------------------
+#  Paroles du MIDI (karaoké) : une seule voix, accents lisibles
+# ---------------------------------------------------------------------------
+def _vlq(b, i):
+    v = 0
+    while True:
+        c = b[i]
+        i += 1
+        v = (v << 7) | (c & 0x7F)
+        if not c & 0x80:
+            return v, i
+
+
+def _ecrire_vlq(v):
+    out = [v & 0x7F]
+    v >>= 7
+    while v:
+        out.insert(0, (v & 0x7F) | 0x80)
+        v >>= 7
+    return bytes(out)
+
+
+def _evenements(piste):
+    """[(delta, octets de l'événement complet)] — statut courant développé"""
+    ev, i, statut = [], 0, None
+    while i < len(piste):
+        delta, i = _vlq(piste, i)
+        debut = i
+        c = piste[i]
+        if c == 0xFF:
+            longueur, j = _vlq(piste, i + 2)
+            i = j + longueur
+            ev.append((delta, piste[debut:i]))
+            continue
+        if c in (0xF0, 0xF7):
+            longueur, j = _vlq(piste, i + 1)
+            i = j + longueur
+            ev.append((delta, piste[debut:i]))
+            continue
+        if c & 0x80:
+            statut = c
+            i += 1
+            donnees_debut = i
+        else:
+            donnees_debut = i
+        n = 1 if statut & 0xF0 in (0xC0, 0xD0) else 2
+        i = donnees_debut + n
+        ev.append((delta, bytes([statut]) + piste[donnees_debut:i]))
+    return ev
+
+
+def _texte_meta(e):
+    """(type, texte) d'un événement méta de texte, sinon None"""
+    if len(e) > 2 and e[0] == 0xFF and e[1] in (0x01, 0x03, 0x05):
+        longueur, j = _vlq(e, 2)
+        return e[1], e[j:j + longueur]
+    return None
+
+
+def _cp1252(txt):
+    try:
+        t = txt.decode("utf-8").replace("\u266d", "b").replace("\u266f", "#")
+        return t.encode("cp1252", "replace")
+    except UnicodeDecodeError:
+        return txt                  # déjà en Latin-1 / Windows
+
+
+def paroles_midi(chemin, choix="auto"):
+    """MuseScore écrit les paroles de TOUTES les portées dans le MIDI, en UTF-8 : un lecteur
+    karaoké (Van Basco…) les mélange et affiche mal les accents. On ne garde que les paroles
+    d'une voix (« auto » : la première portée qui en a ; sinon le nom d'un instrument ;
+    « toutes » ; « aucune ») et on les réencode pour Windows (cp1252)."""
+    with open(chemin, "rb") as f:
+        b = f.read()
+    if b[:4] != b"MThd":
+        return ""
+    entete_len = struct.unpack(">I", b[4:8])[0]
+    entete = b[:8 + entete_len]
+    pistes, pos = [], 8 + entete_len
+    while pos + 8 <= len(b):
+        typ, longueur = b[pos:pos + 4], struct.unpack(">I", b[pos + 4:pos + 8])[0]
+        pistes.append((typ, b[pos + 8:pos + 8 + longueur]))
+        pos += 8 + longueur
+    infos = []                    # (nom de piste, a des paroles)
+    evs = []
+    for typ, d in pistes:
+        e = _evenements(d) if typ == b"MTrk" else None
+        evs.append(e)
+        nom, paroles = "", False
+        for _, x in e or []:
+            t = _texte_meta(x)
+            if t and t[0] == 0x03 and not nom:
+                nom = _cp1252(t[1]).decode("cp1252", "replace")
+            if t and t[0] == 0x05:
+                paroles = True
+        infos.append((nom, paroles))
+    avec = [i for i, (_, p) in enumerate(infos) if p]
+    if not avec:
+        return ""
+    c = (choix or "auto").strip().lower()
+    if c in ("toutes", "all"):
+        garder = set(avec)
+    elif c in ("aucune", "none"):
+        garder = set()
+    elif c == "auto":
+        garder = {avec[0]}
+    else:
+        garder = {i for i in avec if c in infos[i][0].lower()} or {avec[0]}
+    sortie = [entete]
+    for i, (typ, d) in enumerate(pistes):
+        if evs[i] is None:
+            sortie.append(typ + struct.pack(">I", len(d)) + d)
+            continue
+        # couplets : MuseScore écrit TOUS les couplets à chaque passage d'une reprise ; on ne
+        # garde que le couplet du passage (1er passage -> couplet 1, 2e -> couplet 2…)
+        retirer = set()
+        if i in garder:
+            t_abs, groupes, courant = 0, [], None
+            for k, (delta, x) in enumerate(evs[i]):
+                t_abs += delta
+                tm = _texte_meta(x)
+                if tm and tm[0] == 0x05:
+                    if courant and courant[0] == t_abs:
+                        courant[1].append(k)
+                    else:
+                        courant = (t_abs, [k])
+                        groupes.append(courant)
+                elif delta:
+                    courant = None
+            vus = {}
+            for _, ks in groupes:
+                if len(ks) < 2:
+                    continue
+                cle = tuple(evs[i][k][1] for k in ks)
+                vus[cle] = vus.get(cle, 0) + 1
+                choisi_k = ks[min(vus[cle], len(ks)) - 1]
+                retirer.update(k for k in ks if k != choisi_k)
+        neuf, report = bytearray(), 0
+        for k, (delta, x) in enumerate(evs[i]):
+            t = _texte_meta(x)
+            if t and t[0] == 0x05 and (i not in garder or k in retirer):
+                report += delta             # parole retirée : son délai passe à l'événement suivant
+                continue
+            if t and t[0] in (0x01, 0x03, 0x05):
+                txt = _cp1252(t[1])
+                x = bytes([0xFF, t[0]]) + _ecrire_vlq(len(txt)) + txt
+            neuf += _ecrire_vlq(delta + report) + x
+            report = 0
+        sortie.append(b"MTrk" + struct.pack(">I", len(neuf)) + bytes(neuf))
+    with open(chemin, "wb") as f:
+        f.write(b"".join(sortie))
+    noms = ", ".join(infos[i][0] or str(i) for i in sorted(garder)) or T("aucune", "none")
+    return T("  paroles du MIDI : %s (accents pour Windows)", "  MIDI lyrics: %s (Windows accents)") % noms
+
+
+# ---------------------------------------------------------------------------
+#  Accel. / rall. juste avant un D.S. / D.C. : le tempo atteint est gardé après le renvoi
+# ---------------------------------------------------------------------------
+def _tempos_midi(chemin):
+    """[(tick, bpm)] de la piste de tempo d'un MIDI exporté par MuseScore, et la division"""
+    with open(chemin, "rb") as f:
+        b = f.read()
+    div = struct.unpack(">H", b[12:14])[0]
+    pos, res = 8 + struct.unpack(">I", b[4:8])[0], []
+    while pos + 8 <= len(b):
+        longueur = struct.unpack(">I", b[pos + 4:pos + 8])[0]
+        d = b[pos + 8:pos + 8 + longueur]
+        pos += 8 + longueur
+        t = 0
+        for delta, x in _evenements(d):
+            t += delta
+            if x[:2] == b"\xff\x51":
+                res.append((t, 60000000.0 / int.from_bytes(x[3:6], "big")))
+        if res:
+            break
+    return res, div
+
+
+def tempo_garde_apres_renvoi(mscore, local, tmp, journal):
+    """MuseScore applique un tempo à un ENDROIT de la partition : après un D.S. / D.C., la lecture
+    reprend au tempo écrit au Segno, même si un accel. (ou un rall.) vient de finir juste avant le
+    renvoi. Dans ce cas (variation progressive qui se termine sur la mesure du renvoi), l'audio est
+    fait d'une copie dépliée où le passage après le renvoi garde le tempo atteint. La partition, les
+    PDF et les parties ne changent pas. Renvoie le fichier à utiliser pour l'audio, ou None."""
+    with zipfile.ZipFile(local) as z:
+        principal = fichier_principal(z)
+        racine = ET.fromstring(z.read(principal))
+    score = racine.find("Score")
+    st1 = score.find("Staff")
+    mesures = [m for m in st1.findall("Measure") if m.find("multiMeasureRest") is None]
+    fins_variation = set()
+    for i, m in enumerate(mesures):
+        for sp in m.iter("Spanner"):
+            if sp.get("type") == "GradualTempoChange" and sp.find("next") is not None:
+                n = sp.find("next/location/measures")
+                fins_variation.add(i + int(n.text) if n is not None and n.text else i)
+            if sp.get("type") == "GradualTempoChange" and sp.find("prev") is not None:
+                fins_variation.add(i)               # fin du soufflet de tempo (élément « prev »)
+    renvois = [i for i, m in enumerate(mesures) if m.find("Jump") is not None or m.find("voice/Jump") is not None]
+    if not any(i in fins_variation for i in renvois):
+        return None
+    # tempos joués (MIDI de la partition telle quelle) : chute de tempo juste après une variation
+    mid = os.path.join(tmp, "tempo_controle.mid")
+    if not lancer(mscore, ["-o", mid, local], journal, "MIDI (tempo)"):
+        return None
+    tempos, div = _tempos_midi(mid)
+    # fins des variations progressives : suites de changements de tempo rapprochés et réguliers
+    rampes, k = [], 0
+    while k < len(tempos) - 1:
+        j = k
+        while j + 1 < len(tempos) and 0 < tempos[j + 1][0] - tempos[j][0] <= 2 * div \
+                and abs(tempos[j + 1][1] - tempos[j][1]) < 0.2 * tempos[j][1] and tempos[j + 1][1] != tempos[j][1]:
+            j += 1
+        if j - k >= 2:
+            rampes.append((tempos[j][0], tempos[j][1]))        # (tick du dernier palier, tempo atteint)
+        k = j + 1 if j > k else k + 1
+    if not rampes:
+        return None
+    deplie = os.path.join(tmp, "audio_deplie.mscz")
+    if not lancer(mscore, ["--unroll-repeats", "-o", deplie, local], journal, T("dépliage des reprises", "unrolling repeats")):
+        return None
+    with zipfile.ZipFile(deplie) as z:
+        principal = fichier_principal(z)
+        racine = ET.fromstring(z.read(principal))
+        autres = {n: z.read(n) for n in z.namelist() if n != principal}
+    score = racine.find("Score")
+    st1 = score.find("Staff")
+    # tick de début de chaque mesure de la copie dépliée (division 480 comme le MIDI exporté)
+    division = int(score.findtext("Division") or 480)
+    sig, tick, debuts = (4, 4), 0, []
+    for m in st1.findall("Measure"):
+        ts = m.find("voice/TimeSig")
+        if ts is not None:
+            sig = (int(ts.findtext("sigN")), int(ts.findtext("sigD")))
+        debuts.append((tick, m))
+        if m.get("len"):
+            n, dd = m.get("len").split("/")
+            tick += int(division * 4 * int(n) / int(dd))
+        else:
+            tick += int(division * 4 * sig[0] / sig[1])
+    facteur = division / float(div)
+    poses = 0
+    for t, bpm in rampes:
+        # la mesure qui suit celle où la variation se termine : c'est le retour du renvoi
+        tt = t * facteur
+        idx = max((i for i, (tk, _) in enumerate(debuts) if tk <= tt), default=None)
+        if idx is None or idx + 1 >= len(debuts):
+            continue                                    # variation de la fin du morceau
+        cible = debuts[idx + 1][1]
+        v = cible.find("voice")
+        if v is None:
+            continue
+        tp = ET.Element("Tempo")
+        ET.SubElement(tp, "tempo").text = "%.6f" % (bpm / 60.0)
+        ET.SubElement(tp, "visible").text = "0"
+        ET.SubElement(tp, "text").text = "%d" % round(bpm)
+        premier = next((j for j, e in enumerate(list(v)) if e.tag in ("Chord", "Rest")), len(v))
+        v.insert(premier, tp)
+        poses += 1
+        journal.append(T("  audio : après le renvoi, tempo gardé à %d (fin de l'accel./rall.)",
+                         "  audio: after the jump, tempo kept at %d (end of accel./rall.)") % round(bpm))
+    if not poses:
+        return None
+    sortie = os.path.join(tmp, "audio_tempo.mscz")
+    with zipfile.ZipFile(sortie, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(principal, b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(racine, encoding="utf-8"))
+        for n, dd in autres.items():
+            z.writestr(n, dd)
+    return sortie
+
+
+def nb_portees(mscz):
+    with zipfile.ZipFile(mscz) as z:
+        score = ET.fromstring(z.read(fichier_principal(z))).find("Score")
+    return len(score.findall("Staff"))
+
+
+def noms_conducteur_par_portee(mscz):
+    """{eid de portée du conducteur: noms de son instrument} : une partie peut avoir renommé
+    son instrument (« Alto »), la propriété peut viser le nom du conducteur (« Melo 2 Eb »)"""
+    with zipfile.ZipFile(mscz) as z:
+        score = ET.fromstring(z.read(fichier_principal(z))).find("Score")
+    res = {}
+    for p in score.findall("Part"):
+        for st in p.findall("Staff"):
+            e = st.findtext("eid")
+            if e:
+                res[e.strip()] = noms_possibles(p)
+    return res
+
+
+def noms_instrument_partie(mscz, conducteur=None):
     with zipfile.ZipFile(mscz) as z:
         score = ET.fromstring(z.read(fichier_principal(z))).find("Score")
     noms = []
     for p in score.findall("Part"):
         noms += noms_possibles(p)
-    return [n.lower() for n in noms]
+        for st in p.findall("Staff"):
+            lien = (st.findtext("linkedTo") or "").strip()
+            if conducteur and lien in conducteur:
+                noms += conducteur[lien]
+    vus = []
+    for n in noms:
+        if n.lower() not in vus:
+            vus.append(n.lower())
+    return vus
 
 
-def fusionner_pdf(fichiers, sortie_pdf, journal):
-    """PDF unique conducteur + parties (module pypdf, installé automatiquement si besoin)."""
+def _texte_pdf(t):
+    """texte -> chaîne PDF (police standard, codage WinAnsi)"""
+    t = t.replace("\u266d", "b").replace("\u266f", "#")
+    b = t.encode("cp1252", "replace")
+    return b"(" + b.replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)") + b")"
+
+
+def _largeur(t, taille):
+    """largeur approximative d'un texte en Helvetica (points)"""
+    etroits, larges = "il.,;:!|'()[] ", "mwMW@"
+    l = 0
+    for c in t:
+        l += 0.28 if c in etroits else 0.83 if c in larges else 0.67 if c.isupper() else 0.556
+    return l * taille
+
+
+def ajouter_sommaire(w, titre, entrees, journal):
+    """Pages de sommaire en tête du PDF unique : une ligne cliquable par partie, et des signets.
+    entrees : [(nom, page de début (0 = 1re page après le sommaire))]"""
+    from pypdf.generic import (DictionaryObject, NameObject, DecodedStreamObject)
+    if not w.pages:
+        return 0
+    box = w.pages[0].mediabox
+    larg, haut = float(box.width), float(box.height)
+    marge, pas = 56, 22
+    par_page = max(5, int((haut - 2 * marge - 90) // pas))
+    morceaux = [entrees[i:i + par_page] for i in range(0, len(entrees), par_page)] or [[]]
+    nb = len(morceaux)
+    polices = DictionaryObject()
+    for cle, nom in (("/F1", "/Helvetica"), ("/F2", "/Helvetica-Bold")):
+        polices[NameObject(cle)] = DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject(nom), NameObject("/Encoding"): NameObject("/WinAnsiEncoding")})
+    liens = []
+    for k, lot in enumerate(morceaux):
+        y = haut - marge
+        cs = []
+        if k == 0:
+            cs.append(b"BT /F2 22 Tf %.1f %.1f Td %s Tj ET" % (marge, y - 22, _texte_pdf(titre)))
+            y -= 50
+            cs.append(b"BT /F2 14 Tf %.1f %.1f Td %s Tj ET" % (marge, y - 14, _texte_pdf(T("Sommaire", "Contents"))))
+            y -= 36
+        for nom, page in lot:
+            num = str(page + nb + 1)
+            cs.append(b"BT /F1 13 Tf %.1f %.1f Td %s Tj ET" % (marge, y - 13, _texte_pdf(nom)))
+            cs.append(b"BT /F1 13 Tf %.1f %.1f Td %s Tj ET" % (larg - marge - _largeur(num, 13), y - 13, _texte_pdf(num)))
+            # pointillés entre le nom et le numéro
+            x0 = marge + _largeur(nom, 13) + 8
+            x1 = larg - marge - _largeur(num, 13) - 8
+            if x1 > x0:
+                cs.append(b"0.6 g BT /F1 13 Tf %.1f %.1f Td %s Tj ET 0 g" % (x0, y - 13, _texte_pdf("." * int((x1 - x0) / 3.6))))
+            liens.append((k, (marge - 4, y - 18, larg - marge + 4, y + 2), page))
+            y -= pas
+        flux = DecodedStreamObject()
+        flux.set_data(b"\n".join(cs))
+        w.insert_blank_page(width=larg, height=haut, index=k)
+        pg = w.pages[k]
+        pg[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): polices})
+        pg[NameObject("/Contents")] = w._add_object(flux)
+    # liens cliquables (selon la version de pypdf) et signets
+    try:
+        from pypdf.annotations import Link
+        for k, rect, page in liens:
+            w.add_annotation(page_number=k, annotation=Link(rect=rect, target_page_index=page + nb))
+    except Exception:
+        journal.append(T("  (sommaire sans liens cliquables : version de pypdf trop ancienne ; les signets restent)",
+                         "  (contents without clickable links: pypdf too old; bookmarks are there)"))
+    try:
+        w.add_outline_item(T("Sommaire", "Contents"), 0)
+        for nom, page in entrees:
+            w.add_outline_item(nom, page + nb)
+    except Exception:
+        pass
+    return nb
+
+
+def fusionner_pdf(fichiers, sortie_pdf, journal, noms=None, titre=""):
+    """PDF unique conducteur + parties (module pypdf, installé automatiquement si besoin),
+    avec un sommaire cliquable en tête si noms est donné."""
     try:
         from pypdf import PdfWriter
     except ImportError:
@@ -906,12 +1675,37 @@ def fusionner_pdf(fichiers, sortie_pdf, journal):
                              "(command: py -m pip install pypdf)"))
             return False
     w = PdfWriter()
-    for f in fichiers:
+    entrees = []
+    for i, f in enumerate(fichiers):
         if os.path.isfile(f):
+            debut = len(w.pages)
             w.append(f)
-    with open(sortie_pdf, "wb") as out:
-        w.write(out)
-    return True
+            if noms and i < len(noms):
+                entrees.append((noms[i], debut))
+    if noms and entrees and len(entrees) > 1:
+        try:
+            ajouter_sommaire(w, titre or "", entrees, journal)
+        except Exception as e:                       # le PDF reste utilisable sans sommaire
+            journal.append(T("  ! sommaire non ajouté : %s", "  ! contents not added: %s") % e)
+    cible = sortie_pdf
+    for k in range(1, 10):
+        try:
+            with open(cible, "wb") as out:
+                w.write(out)
+            break
+        except PermissionError:
+            # le PDF précédent est sans doute ouvert dans un lecteur (fichier verrouillé) : autre nom
+            base, ext = os.path.splitext(sortie_pdf)
+            cible = "%s (%d)%s" % (base, k + 1, ext)
+    else:
+        journal.append(T("  ! PDF unique non enregistré : fichier verrouillé (fermez-le dans le lecteur PDF)",
+                         "  ! single PDF not saved: file locked (close it in the PDF viewer)"))
+        return False
+    if cible != sortie_pdf:
+        journal.append(T("  ! « %s » est ouvert dans un lecteur PDF : enregistré sous « %s »",
+                         "  ! \"%s\" is open in a PDF viewer: saved as \"%s\"")
+                       % (os.path.basename(sortie_pdf), os.path.basename(cible)))
+    return cible
 
 
 def ranger_pages(fichiers_png, cible_sans_ext):
@@ -952,11 +1746,18 @@ def exporter(chemin, cfg, etape=lambda texte: None, sortie=None):
 
         # 1. MIDI / MP3 du conducteur (un appel par format : un plantage n'emporte pas les autres)
         ok = []
+        source_audio = local
+        if any(f in ("mid", "mp3") for f in formats):
+            try:
+                source_audio = tempo_garde_apres_renvoi(mscore, local, tmp, journal) or local
+            except Exception as e:
+                journal.append(T("  ! tempo après le renvoi : %s", "  ! tempo after the jump: %s") % e)
+                source_audio = local
         for fmt in [f for f in formats if f in ("mid", "mp3")]:
             etape(T("Conducteur : export %s", "Full score: %s export") % fmt.upper())
             cible = os.path.join(tmp, "out_" + fmt)
             os.makedirs(cible, exist_ok=True)
-            if lancer(mscore, ["-o", os.path.join(cible, "x." + fmt), local], journal, "export " + fmt.upper()):
+            if lancer(mscore, ["-o", os.path.join(cible, "x." + fmt), source_audio], journal, "export " + fmt.upper()):
                 produits = os.listdir(cible)
                 for nomf in produits:
                     shutil.move(os.path.join(cible, nomf), base + nomf[1:])
@@ -966,6 +1767,13 @@ def exporter(chemin, cfg, etape=lambda texte: None, sortie=None):
                     journal.append(T("  ! export %s : aucun fichier produit", "  ! %s export: no file produced") % fmt.upper())
         if ok:
             journal.append(T("Conducteur : ", "Full score: ") + ", ".join(ok))
+        if "MID" in ok and os.path.isfile(base + ".mid"):
+            try:
+                msg = paroles_midi(base + ".mid", cfg.get("paroles_midi", "auto"))
+                if msg:
+                    journal.append(msg)
+            except Exception as e:
+                journal.append(T("  ! paroles du MIDI : %s", "  ! MIDI lyrics: %s") % e)
 
         if not avec_pdf and "png" not in formats:
             journal.append(T("Terminé en %.0f s → %s", "Done in %.0f s → %s") % (time.time() - t0, sortie))
@@ -985,29 +1793,58 @@ def exporter(chemin, cfg, etape=lambda texte: None, sortie=None):
                     f.write(base64.b64decode(b64))
                 parties.append((nom, fp, False))
 
+        # 2b. Parties jamais mises en page (non enregistrées dans la partition) : MuseScore leur
+        #     donne son style par défaut (marges de 15 mm…) -> on reprend celui du conducteur
+        if cfg.get("mise_en_page_conducteur", True) and parties:
+            enregistrees = {cle_nom(x) for x in parties_enregistrees(local)}
+            a_regler = [(nom, fp) for nom, fp, _ in parties if cle_nom(nom) not in enregistrees]
+            reglages = style_page_conducteur(local) if a_regler else {}
+            if reglages:
+                for nom, fp in a_regler:
+                    try:
+                        appliquer_style_page(fp, reglages)
+                    except Exception as e:
+                        journal.append(T("  ! mise en page de « %s » : %s", "  ! layout of \"%s\": %s") % (nom, e))
+                journal.append(T("Mise en page du conducteur appliquée aux parties non enregistrées : ",
+                                 "Full score layout applied to unsaved parts: ")
+                               + ", ".join(nom for nom, _ in a_regler))
+
         # 3. Parties transposées, fabriquées depuis la partie source (même mise en page)
         etape(T("Fabrication des parties transposées", "Building transposed parts"))
         journal.append(T("Parties transposées (d'après %s) :", "Transposed parts (from %s):") % cfg.get("source_voix", "?"))
         voix = {k.strip().lower(): v for k, v in cfg.get("voix", {}).items()}
         resultat, n, deja = [], 0, set()
+        # une propriété désigne d'abord la partie qui porte ce nom ; le nom d'instrument ne sert
+        # qu'à défaut, et seulement pour une partie à une portée (une partie « Trombone » qui
+        # contient aussi l'euphonium ne doit pas prendre la place de la partie « Eupho Ut »)
+        noms_parties = {nom.lower() for nom, _, _ in parties}
+        try:
+            conducteur_noms = noms_conducteur_par_portee(local)
+        except Exception:
+            conducteur_noms = {}
         for nom, fp, _ in parties:
             if choisi(cfg, nom):
                 resultat.append((nom, fp, False))
             specs = None
-            for cle in [nom.lower()] + noms_instrument_partie(fp):
+            cles = [nom.lower()]
+            if nb_portees(fp) == 1:
+                cles += [c for c in noms_instrument_partie(fp, conducteur_noms) if c not in noms_parties]
+            for cle in cles:
                 if cle in voix and cle not in deja:
-                    specs = voix[cle]
+                    # une partie peut porter plusieurs propriétés : celle de son nom (« Alto ») et
+                    # celle du nom de son instrument (« Melo 2 Eb ») -> toutes sont appliquées
+                    specs = (specs or []) + voix[cle]
                     deja.add(cle)
-                    break
             for d in specs or []:
                 if not choisi(cfg, d["nom"]):
                     continue
                 dst = os.path.join(tmp, "derivee_%02d.mscz" % n)
                 n += 1
                 try:
-                    transposer_partie(fp, dst, d)
+                    messages = transposer_partie(fp, dst, d)
                     resultat.append((d["nom"], dst, True))
                     journal.append(T("  + %-34s ← %s (même mise en page)", "  + %-34s ← %s (same layout)") % (d["nom"], nom))
+                    journal.extend("      " + m for m in messages)
                 except SystemExit as e:
                     journal.append("  ! %s : %s" % (d["nom"], e))
         parties = resultat
@@ -1046,6 +1883,7 @@ def exporter(chemin, cfg, etape=lambda texte: None, sortie=None):
         for i, (nom, _, _) in enumerate(parties):
             cibles["p%02d" % i] = "%s - %s" % (base, nom_fichier(nom))
         nb_pdf, nb_png, pdfs_ordre, manquants = 0, 0, [], []
+        noms_pdf = []
         for cle, _ in sources:
             if avec_pdf:
                 f = os.path.join(dout, cle + ".pdf")
@@ -1054,6 +1892,8 @@ def exporter(chemin, cfg, etape=lambda texte: None, sortie=None):
                         shutil.move(f, cibles[cle] + ".pdf")
                         f = cibles[cle] + ".pdf"
                     pdfs_ordre.append(f)
+                    noms_pdf.append(T("Conducteur", "Full score") if cle == "conducteur"
+                                    else parties[int(cle[1:])][0])
                     nb_pdf += 1
                 else:
                     manquants.append(os.path.basename(cibles[cle]))
@@ -1070,8 +1910,10 @@ def exporter(chemin, cfg, etape=lambda texte: None, sortie=None):
         if "pdfunique" in formats and pdfs_ordre:
             modele = NOM_PDF_UNIQUE if selection is None else NOM_PDF_CHOIX
             unique = os.path.join(sortie, modele.format(titre=titre))
-            if fusionner_pdf(pdfs_ordre, unique, journal):
-                journal.append(T("PDF unique : %s → %s", "Single PDF: %s → %s") % (quoi_pdf, os.path.basename(unique)))
+            fait = fusionner_pdf(pdfs_ordre, unique, journal,
+                                 noms_pdf if cfg.get("sommaire_pdf", True) else None, titre)
+            if fait:
+                journal.append(T("PDF unique : %s → %s", "Single PDF: %s → %s") % (quoi_pdf, os.path.basename(fait)))
         if "pdf" in formats:
             journal.append(T("PDF séparés : ", "Separate PDFs: ") + quoi_pdf)
         if "png" in formats:
@@ -1107,12 +1949,21 @@ def tessiture(score, part, d):
             break
         num += len(p.findall("Staff"))
     staff = [s for s in score.findall("Staff") if s.get("id") == str(num)]
-    notes = [(int(n.findtext("pitch")), int(n.findtext("tpc"))) for n in staff[0].iter("Note")] if staff else []
+    montees = set()
+    if staff and d.get("basse") is not None:          # transposition « basse » : passages montés
+        haut_conducteur = score.find("Staff")          # repères de section : sur la portée du haut
+        hautes, alertes, _ = choisir_octaves(staff[0], d["basse"], debuts_sections(haut_conducteur))
+        montees = {id(n) for _, ch in hautes for n in ch.findall("Note")}
+        d["zones_hautes"] = zones_mesures(m for m, _ in hautes)
+        ALERTES_TESSITURE.extend("« %s » : %s" % (d["nom"], a) for a in alertes)
+    notes = [(int(n.findtext("pitch")) + (12 if id(n) in montees else 0), int(n.findtext("tpc")))
+             for n in staff[0].iter("Note")] if staff else []
     if not notes:
         return "", None
     diat, chrom = TONALITES[d["tonalite"]]
     diat += 7 * d.get("octave", 0)
     chrom += 12 * d.get("octave", 0)
+    alertes_instrument(staff[0], d, chrom, montees)
     delta = interval_en_quintes(diat, chrom)
     bas, haut = min(notes), max(notes)
     # position VUE sur la portée : hauteur écrite + décalage de la clé à octave éventuelle
@@ -1133,6 +1984,43 @@ def tessiture(score, part, d):
 
 
 ALERTES_TESSITURE = []
+
+
+def alertes_instrument(staff, d, chrom, montees):
+    """Alertes de tessiture propres à l'instrument :
+    - note la plus grave « basse » invraisemblable (souvent une confusion de notation : sib0 = Bb1) ;
+    - saxophone : notes écrites sous le sib grave, que la partie soit en « basse » ou non."""
+    nom = d["nom"]
+    lim = d.get("basse")
+    if lim is not None and lim < PLANCHER_VENTS:
+        ALERTES_TESSITURE.append(T(
+            "« %s » : note la plus grave « %s » réel, plus grave que tout instrument à vent — "
+            "confusion d'octave ? En notation française do3 = do central (sib0) ; avec une lettre, "
+            "la même note s'écrit une octave plus haut (Bb1).",
+            "\"%s\": lowest note %s concert, lower than any wind instrument — octave mix-up? "
+            "With a letter, C4 = middle C (Bb1); in French notation the same note is sib0.") % (nom, nom_hauteur(lim)))
+    if not est_saxophone(d):
+        return
+    plancher = SIB_GRAVE_SAX - chrom                 # note réelle la plus grave de ce saxophone
+    voix, _ = parcourir_portee(staff)
+    mesures = sorted({pos[2] for evts in voix.values() for pos, ch in evts if ch is not None
+                      for n in ch.findall("Note")
+                      if int(n.findtext("pitch")) + (12 if id(n) in montees else 0) < plancher})
+    if not mesures:
+        return
+    zones = zones_mesures(mesures)
+    if lim is None:
+        ALERTES_TESSITURE.append(T(
+            "« %s » : notes sous le sib grave du saxophone (%s) — cocher « basse » (note la plus grave : %s) "
+            "pour monter ces passages d'une octave.",
+            "\"%s\": notes below the saxophone's low Bb (%s) — tick \"basse\" (lowest note: %s) "
+            "to raise these passages an octave.") % (nom, zones, nom_hauteur(plancher)))
+    else:
+        ALERTES_TESSITURE.append(T(
+            "« %s » : notes encore sous le sib grave du saxophone (%s) — la note la plus grave « %s » est trop basse, "
+            "mettre « basse %s ».",
+            "\"%s\": notes still below the saxophone's low Bb (%s) — lowest note %s is too low, "
+            "use \"basse %s\".") % (nom, zones, nom_hauteur(lim), nom_hauteur(plancher)))
 
 
 def plan_export(chemin, cfg):
@@ -1165,11 +2053,33 @@ def plan_export(chemin, cfg):
     return lignes, orphelines
 
 
+def noter_orphelines(titre, orphelines):
+    """Propriétés qui ne correspondent plus à aucun instrument (après un renommage) : notées dans
+    parties_config.json pour que l'éditeur « Parties transposées » propose de les supprimer."""
+    try:
+        with open(FICHIER_CONFIG, encoding="utf-8") as f:
+            cfg = json.load(f)
+        o = dict(cfg.get("proprietes_orphelines", {}))
+        if orphelines:
+            o[titre] = sorted(set(orphelines))
+        else:
+            o.pop(titre, None)
+        if o == cfg.get("proprietes_orphelines", {}):
+            return
+        cfg["proprietes_orphelines"] = o
+        with open(FICHIER_CONFIG, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
 def decrire(d):
     t = TON_EN[d["tonalite"]]
     txt = "%s, %s" % (t, NOMS_CLES.get(d["clef"], d["clef"]))
     if d.get("octave"):
         txt += ", %+d octave" % d["octave"]          # identique dans les deux langues
+    if d.get("basse") is not None:
+        txt += T(", basse ≥ %s réel", ", bass ≥ %s concert") % nom_hauteur(d["basse"])
     return txt
 
 
@@ -1217,6 +2127,7 @@ def fenetre(chemin, cfg):
 
     lignes, orphelines = plan_export(chemin, cfg)
     titre = os.path.splitext(os.path.basename(chemin))[0]
+    noter_orphelines(titre, orphelines)
     sortie = os.path.join(os.path.dirname(chemin), cfg.get("dossier_sortie", "{titre} - export").format(titre=titre))
     nb = sum(1 for _, d in lignes if d)
 
@@ -1361,6 +2272,12 @@ def fenetre(chemin, cfg):
             if d:
                 arbre.insert(noeuds[nom], "end", text="", values=(d["nom"], decrire(d), d.get("tessiture", "")))
         arbre.pack(fill="both", expand=True, pady=(2, 8))
+        for _, d in lignes:
+            if d and d.get("basse") is not None:
+                ttk.Label(corps, text=T("« %s » : octave haute %s  (repères O+ / O- / O pour corriger)",
+                                        "\"%s\": upper octave %s  (use O+ / O- / O markers to adjust)")
+                          % (d["nom"], d.get("zones_hautes") or T("nulle part", "nowhere")),
+                          foreground="#1d4ed8", wraplength=880, justify="left").pack(anchor="w")
 
         alertes = list(ERREURS_PROPRIETES) + list(ALERTES_TESSITURE)
         for o in orphelines:

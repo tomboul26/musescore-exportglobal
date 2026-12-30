@@ -14,5 +14,39 @@
   "dossier_sortie": "{titre} - export",
   "ouvrir_dossier": true,
   "dossier_arrangements": "",
-  "voix": {}
+  "voix": {},
+  "notes_graves": [
+    {
+      "nom": "Sax baryton (sib grave écrit)",
+      "nom_en": "Baritone sax (written low Bb)",
+      "note": "réb1"
+    },
+    {
+      "nom": "Sax baryton avec la grave",
+      "nom_en": "Baritone sax with low A",
+      "note": "do1"
+    },
+    {
+      "nom": "Sax basse (sib grave écrit)",
+      "nom_en": "Bass sax (written low Bb)",
+      "note": "lab0"
+    },
+    {
+      "nom": "Sax ténor (sib grave écrit)",
+      "nom_en": "Tenor sax (written low Bb)",
+      "note": "lab1"
+    },
+    {
+      "nom": "Clarinette basse (mib grave écrit)",
+      "nom_en": "Bass clarinet (written low Eb)",
+      "note": "réb1"
+    },
+    {
+      "nom": "Trombone ténor (sans barillet)",
+      "nom_en": "Tenor trombone (no F attachment)",
+      "note": "mi1"
+    }
+  ],
+  "sommaire_pdf": true,
+  "paroles_midi": "auto"
 }
