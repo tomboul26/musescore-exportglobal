@@ -94,9 +94,11 @@ Lors d'un export limité à certains instruments, les fichiers des autres instru
 
 ## Décrire les parties transposées
 
-### Avec l'éditeur (le plus simple)
+### Avec l'éditeur
 
 *Plugins > Export global – Parties transposées* ouvre la liste des parties de la partition :
+
+![Éditeur des parties transposées](screenshots/transposed-parts-editor.png)
 
 - **+** à côté d'une partie ajoute une partie transposée tirée de cet instrument ;
 - pour chacune : **nom** de la partie (vide = automatique), **tonalité**, **clé** et **octave** dans des listes ;
@@ -104,41 +106,11 @@ Lors d'un export limité à certains instruments, les fichiers des autres instru
 - le nom final de chaque partie s'affiche à droite ; deux parties du même nom sont signalées ;
 - **✕** supprime une partie transposée, **Enregistrer** écrit le tout dans les propriétés de la partition (annulable avec Ctrl+Z).
 
-L'éditeur lit et écrit les mêmes propriétés que ci-dessous : on peut passer de l'un à l'autre.
-
-### À la main
-
-Elles se déclarent **dans la partition elle-même**, dans *Fichier > Propriétés de la partition*, puis **Nouvelle propriété** :
-
-- **Nom** : le nom de l'instrument tel qu'il apparaît dans la partition, par exemple `Flûte` ou `Sousaphone`, ou le nom de sa partie (onglet de la partie, par exemple `Clarinette` pour l'instrument « Clarinette en Sib »).
-- **Valeur** : une ou plusieurs parties séparées par `;`, chacune sous la forme :
-
-```
-[Nom de la partie =] Tonalité  Clé  [décalage d'octave]
-```
-
-### Exemples
-
-| Propriété | Valeur | Parties obtenues |
-|---|---|---|
-| `Flûte` | `Sib sol ; Sax alto = Mib sol` | Flûte Bb clef de sol, Sax alto |
-| `Trombone` | `Sib fa ; Ut sol +1` | Trombone Bb clef de fa, Trombone C clef de sol |
-| `Sousaphone` | `Basse Ut = Ut fa8 ; Basse Sib = Sib sol15 ; Baryton = Mib sol15 -1` | trois parties de basse |
-
-### Vocabulaire
-
-| Élément | Valeurs acceptées |
-|---|---|
-| **Tonalité** (1er mot) | `Ut`/`Do`/`C`, `Sib`/`Bb`, `Mib`/`Eb`, `Fa`/`F`, `La`/`A`, `Sol`/`G` |
-| **Clé** | `sol`, `fa`, `ut3`, `ut4`. Clés octaviées : `sol8`, `fa8` (8 plus bas), `sol15`, `fa15` (15 plus bas) |
-| **Octave** | `+1`, `+2`, `-1`… en plus de la transposition de l'instrument |
-| **basse** (facultatif) | `basse` ou `basse lab0` : voir « Transposition basse » ci-dessous |
-
-- Le premier mot est toujours la tonalité. « Sol fa » veut donc dire : instrument en Sol, clé de fa.
-- Avec « Nom = … », la partie porte exactement ce nom (« Sax alto = Mib sol » donne « Sax alto »). Sans nom, celui de l'instrument est complété automatiquement par la tonalité et la clé, par exemple « Trombone Bb clef de sol ». Si la tonalité ou la clé figure déjà dans le nom (« Basse Bb »), elle n'est pas répétée. Avec `"clef_dans_nom": false`, la clé n'est pas ajoutée au nom.
-- Ces propriétés sont **enregistrées dans le `.mscz`** : elles suivent la partition si on la copie, l'envoie ou la renomme.
+Les parties sont enregistrées dans les propriétés de la partition (*Fichier > Propriétés de la partition*) : voir « Syntaxe des propriétés » en fin de document. Si un instrument a été renommé, l'éditeur propose de supprimer les anciennes propriétés qui ne correspondent plus à rien.
 
 ### Repères pour les instruments courants
+
+Dans l'éditeur, la valeur se lit dans l'ordre des colonnes : tonalité, clé, octave (`Sib sol +1` = Sib, sol, +1).
 
 | Instrument | Valeur |
 |---|---|
@@ -220,6 +192,42 @@ Si le lanceur `pyw` n'est pas trouvé, indiquer le chemin de `pythonw.exe` dans 
 | « Aucune partie transposée » | Vérifier que le nom de la propriété est exactement celui de l'instrument ou de sa partie |
 | « mot non compris » | Une valeur de propriété contient un mot inconnu : vérifier tonalité, clé et octave |
 | Pas de PDF unique | Installer le module PDF : `py -m pip install pypdf` |
+
+---
+
+## Syntaxe des propriétés
+
+L'éditeur enregistre les parties transposées **dans la partition elle-même**, sous forme de propriétés visibles dans *Fichier > Propriétés de la partition*. Elles suivent le fichier quand on le copie, l'envoie ou le renomme. Cette section décrit leur format : utile pour les lire, les corriger ou les écrire sans l'éditeur (bouton **Nouvelle propriété**).
+
+Chaque propriété comporte :
+
+- **Nom** : le nom de l'instrument tel qu'il apparaît dans la partition, par exemple `Flûte` ou `Sousaphone`, ou le nom de sa partie (onglet de la partie, par exemple `Clarinette` pour l'instrument « Clarinette en Sib »).
+- **Valeur** : une ou plusieurs parties séparées par `;`, chacune sous la forme :
+
+```
+[Nom de la partie =] Tonalité  Clé  [décalage d'octave]
+```
+
+### Exemples
+
+| Propriété | Valeur | Parties obtenues |
+|---|---|---|
+| `Flûte` | `Sib sol ; Sax alto = Mib sol` | Flûte Bb clef de sol, Sax alto |
+| `Trombone` | `Sib fa ; Ut sol +1` | Trombone Bb clef de fa, Trombone C clef de sol |
+| `Sousaphone` | `Basse Ut = Ut fa8 ; Basse Sib = Sib sol15 ; Baryton = Mib sol15 -1` | trois parties de basse |
+
+### Vocabulaire
+
+| Élément | Valeurs acceptées |
+|---|---|
+| **Tonalité** (1er mot) | `Ut`/`Do`/`C`, `Sib`/`Bb`, `Mib`/`Eb`, `Fa`/`F`, `La`/`A`, `Sol`/`G` |
+| **Clé** | `sol`, `fa`, `ut3`, `ut4`. Clés octaviées : `sol8`, `fa8` (8 plus bas), `sol15`, `fa15` (15 plus bas) |
+| **Octave** | `+1`, `+2`, `-1`… en plus de la transposition de l'instrument |
+| **basse** (facultatif) | `basse` ou `basse lab0` : voir « Transposition basse » plus haut |
+
+- Le premier mot est toujours la tonalité. « Sol fa » veut donc dire : instrument en Sol, clé de fa.
+- Avec « Nom = … », la partie porte exactement ce nom (« Sax alto = Mib sol » donne « Sax alto »). Sans nom, celui de l'instrument est complété automatiquement par la tonalité et la clé, par exemple « Trombone Bb clef de sol ». Si la tonalité ou la clé figure déjà dans le nom (« Basse Bb »), elle n'est pas répétée. Avec `"clef_dans_nom": false`, la clé n'est pas ajoutée au nom.
+- Ces propriétés sont **enregistrées dans le `.mscz`** : elles suivent la partition si on la copie, l'envoie ou la renomme.
 
 ---
 

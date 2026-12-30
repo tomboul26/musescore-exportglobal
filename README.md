@@ -94,9 +94,11 @@ When only some instruments are exported, the files of the other instruments alre
 
 ## Declaring transposed parts
 
-### With the editor (easiest)
+### With the editor
 
 *Plugins > Export global – Parties transposées* opens the list of the score's parts:
+
+![Transposed parts editor](screenshots/transposed-parts-editor.png)
 
 - **+** next to a part adds a transposed part made from that instrument;
 - for each one: part **name** (empty = automatic), **key**, **clef** and **octave** from lists;
@@ -104,41 +106,11 @@ When only some instruments are exported, the files of the other instruments alre
 - the final name of each part is shown on the right; two parts with the same name are flagged;
 - **✕** removes a transposed part, **Save** writes everything to the score properties (undo with Ctrl+Z).
 
-The editor reads and writes the same properties as below: both ways can be mixed.
-
-### By hand
-
-They are declared **in the score itself**, in *File > Score properties*, then **New property**:
-
-- **Name**: the instrument name as it appears in the score, for example `Flute` or `Sousaphone`, or the name of its part (the part tab, for example `Clarinet` for the instrument "Clarinet in Bb").
-- **Value**: one or more parts separated by `;`, each one written as:
-
-```
-[Part name =] Key  Clef  [octave shift]
-```
-
-### Examples
-
-| Property | Value | Resulting parts |
-|---|---|---|
-| `Flute` | `Bb g ; Alto sax = Eb g` | Flute Bb treble clef, Alto sax |
-| `Trombone` | `Bb f ; C g +1` | Trombone Bb bass clef, Trombone C treble clef |
-| `Sousaphone` | `Bass C = C f8vb ; Bass Bb = Bb g15mb ; Baritone = Eb g15mb -1` | three bass parts |
-
-### Vocabulary
-
-| Item | Accepted values |
-|---|---|
-| **Key** (first word) | `C`, `Bb`, `Eb`, `F`, `A`, `G`; French names `Ut`/`Do`, `Sib`, `Mib`, `Fa`, `La`, `Sol` also work |
-| **Clef** | `g` or `treble`, `f` or `bass`, `c3` (alto), `c4` (tenor). Octave clefs: `g8vb`, `f8vb` (8 below), `g15mb`, `f15mb` (15 below). French `sol`, `fa`, `ut3`, `ut4`, `sol8`, `fa8`, `sol15`, `fa15` also work |
-| **Octave** | `+1`, `+2`, `-1`… on top of the instrument's transposition |
-| **basse** (optional) | `basse` or `basse Ab1`: see "Bass transposition" below |
-
-- The first word is always the key.
-- With "Name = …", the part gets exactly that name ("Alto sax = Eb g" gives "Alto sax"). Without a name, the instrument name is completed automatically with key and clef, for example "Trombone Bb treble clef". If the key or the clef is already in the name ("Bass Bb"), it is not repeated. Set `"clef_dans_nom": false` to leave the clef out of the name.
-- These properties are **stored inside the `.mscz`**: they travel with the score when it is copied, sent or renamed.
+The parts are stored in the score properties (*File > Score properties*): see "Property syntax" at the end of this document. If an instrument has been renamed, the editor offers to delete the old properties that no longer match anything.
 
 ### Common instruments
+
+In the editor, read the value in column order: key, clef, octave (`Bb g +1` = Bb, g, +1).
 
 | Instrument | Value |
 |---|---|
@@ -218,6 +190,42 @@ If the `pyw` launcher is not found, put the path to `pythonw.exe` in `export_glo
 | "No transposed part" | Check that the property name is exactly the instrument name or its part name |
 | "word not understood" | A property value contains an unknown word: check key, clef and octave |
 | No single PDF | Install the PDF module: `py -m pip install pypdf` |
+
+---
+
+## Property syntax
+
+The editor stores the transposed parts **in the score itself**, as properties visible in *File > Score properties*. They travel with the file when it is copied, sent or renamed. This section describes their format: useful to read them, fix them or write them without the editor (**New property** button).
+
+Each property has:
+
+- **Name**: the instrument name as it appears in the score, for example `Flute` or `Sousaphone`, or the name of its part (the part tab, for example `Clarinet` for the instrument "Clarinet in Bb").
+- **Value**: one or more parts separated by `;`, each one written as:
+
+```
+[Part name =] Key  Clef  [octave shift]
+```
+
+### Examples
+
+| Property | Value | Resulting parts |
+|---|---|---|
+| `Flute` | `Bb g ; Alto sax = Eb g` | Flute Bb treble clef, Alto sax |
+| `Trombone` | `Bb f ; C g +1` | Trombone Bb bass clef, Trombone C treble clef |
+| `Sousaphone` | `Bass C = C f8vb ; Bass Bb = Bb g15mb ; Baritone = Eb g15mb -1` | three bass parts |
+
+### Vocabulary
+
+| Item | Accepted values |
+|---|---|
+| **Key** (first word) | `C`, `Bb`, `Eb`, `F`, `A`, `G`; French names `Ut`/`Do`, `Sib`, `Mib`, `Fa`, `La`, `Sol` also work |
+| **Clef** | `g` or `treble`, `f` or `bass`, `c3` (alto), `c4` (tenor). Octave clefs: `g8vb`, `f8vb` (8 below), `g15mb`, `f15mb` (15 below). French `sol`, `fa`, `ut3`, `ut4`, `sol8`, `fa8`, `sol15`, `fa15` also work |
+| **Octave** | `+1`, `+2`, `-1`… on top of the instrument's transposition |
+| **basse** (optional) | `basse` or `basse Ab1`: see "Bass transposition" above |
+
+- The first word is always the key.
+- With "Name = …", the part gets exactly that name ("Alto sax = Eb g" gives "Alto sax"). Without a name, the instrument name is completed automatically with key and clef, for example "Trombone Bb treble clef". If the key or the clef is already in the name ("Bass Bb"), it is not repeated. Set `"clef_dans_nom": false` to leave the clef out of the name.
+- These properties are **stored inside the `.mscz`**: they travel with the score when it is copied, sent or renamed.
 
 ---
 
