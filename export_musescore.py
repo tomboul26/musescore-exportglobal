@@ -287,6 +287,23 @@ _PC_EN = {"c": 0, "d": 2, "e": 4, "f": 5, "g": 7, "a": 9, "b": 11}
 _ALT = {"": 0, "#": 1, "b": -1, "x": 2, "bb": -2}
 
 
+# basses (tuba, sousaphone, basse électrique…) : note la plus grave jouable = mi grave réel (E1),
+# et écart habituel entre note écrite et son réel selon la tonalité et la clé de la partie
+MI_GRAVE_BASSE = 28
+ECRITURE_BASSE = {("sib", "F"): 14,      # basse Sib clé de fa : neuvième majeure au-dessus
+                  ("sib", "G"): 26,      # basse Sib clé de sol : deux octaves et une seconde
+                  ("ut", "F"): 0,        # basse en Ut clé de fa : sons réels
+                  ("ut", "G"): 12}       # basse en Ut clé de sol : une octave au-dessus
+
+
+def est_basse(d):
+    """basse cuivre ou électrique d'après le nom (pas le sax, la clarinette basse, le baryton…)"""
+    nom = sans_accent(d.get("nom", "")).lower()
+    if any(x in nom for x in ("sax", "clarinet", "baryton", "bariton", "eupho", "tromb", "flute")):
+        return False
+    return any(x in nom for x in ("basse", "bass", "tuba", "sousa", "helicon", "soubasse"))
+
+
 def hauteur_note(mot):
     """« réb1 » (do3 = do central) ou « Db2 » (C4 = do central) -> hauteur MIDI, sinon None."""
     m = re.fullmatch(r"(do|re|mi|fa|sol|la|si)(#|bb|b|x)?(-?\d)", mot)
@@ -1928,6 +1945,7 @@ def exporter(chemin, cfg, etape=lambda texte: None, sortie=None):
 NOTES_FR = {"C": "do", "D": "ré", "E": "mi", "F": "fa", "G": "sol", "A": "la", "B": "si"}
 ALT_FR = {-2: "bb", -1: "b", 0: "", 1: "#", 2: "x"}
 # zone lisible (hauteur écrite MIDI) par clé : environ 4-5 lignes supplémentaires max
+NOMS_CLES_COURTS = {"G": "sol", "F": "fa"}
 ZONE_LISIBLE = {"G": (53, 88), "F": (33, 67), "C3": (43, 78), "C4": (40, 74), "C1": (50, 84)}
 
 
@@ -1999,13 +2017,41 @@ def alertes_instrument(staff, d, chrom, montees):
             "la même note s'écrit une octave plus haut (Bb1).",
             "\"%s\": lowest note %s concert, lower than any wind instrument — octave mix-up? "
             "With a letter, C4 = middle C (Bb1); in French notation the same note is sib0.") % (nom, nom_hauteur(lim)))
+    def mesures_sous(plancher):
+        voix, _ = parcourir_portee(staff)
+        return sorted({pos[2] for evts in voix.values() for pos, ch in evts if ch is not None
+                       for n in ch.findall("Note")
+                       if int(n.findtext("pitch")) + (12 if id(n) in montees else 0) < plancher})
+
+    if est_basse(d) and lim is not None:
+        ALERTES_TESSITURE.append(T(
+            "« %s » : « Remonter les graves » (mot « basse ») est coché. Il sert à un instrument qui descend moins bas "
+            "que la voix d'origine (voix de tuba jouée au sax baryton) ; pour une basse, décochez-le, sinon les "
+            "passages graves montent d'une octave.",
+            "\"%s\": \"Raise low notes\" (word \"basse\") is ticked. It is meant for an instrument that does not go as low "
+            "as the source part (tuba part played on baritone sax); for a bass, untick it, otherwise the low passages "
+            "go up an octave.") % nom)
+        return
+    if est_basse(d):
+        cle_base = DECALAGE_CLE.get(d["clef"], (0, d["clef"]))[1]
+        ecart = ECRITURE_BASSE.get((d["tonalite"], cle_base))
+        if ecart is not None:
+            mesures = mesures_sous(MI_GRAVE_BASSE + ecart - chrom)   # note de la portée d'origine
+            if mesures:
+                ton = {"sib": T("en Sib", "in Bb"), "ut": T("en Ut", "in C")}[d["tonalite"]]
+                oct_ = d.get("octave", 0) + 1
+                ALERTES_TESSITURE.append(T(
+                    "« %s » : notes écrites sous le %s, la note la plus grave d'une basse %s (mi grave réel) (%s) — "
+                    "octave trop basse ? Essayer « %s ».",
+                    "\"%s\": written notes below %s, the lowest note of a bass %s (concert low E) (%s) — "
+                    "octave too low? Try \"%s\".") % (
+                    nom, nom_hauteur(MI_GRAVE_BASSE + ecart), ton, zones_mesures(mesures),
+                    "%s %s %+d" % (d["tonalite"].capitalize(), NOMS_CLES_COURTS.get(cle_base, cle_base), oct_)))
+        return
     if not est_saxophone(d):
         return
     plancher = SIB_GRAVE_SAX - chrom                 # note réelle la plus grave de ce saxophone
-    voix, _ = parcourir_portee(staff)
-    mesures = sorted({pos[2] for evts in voix.values() for pos, ch in evts if ch is not None
-                      for n in ch.findall("Note")
-                      if int(n.findtext("pitch")) + (12 if id(n) in montees else 0) < plancher})
+    mesures = mesures_sous(plancher)
     if not mesures:
         return
     zones = zones_mesures(mesures)
@@ -2469,7 +2515,75 @@ def notifier(titre, message, erreur=False):
         pass
 
 
+def lire_entree_verif(morceaux):
+    """Parties saisies dans l'éditeur : chemin d'un fichier JSON, ou JSON en UTF-8 écrit en
+    hexadécimal, découpé en plusieurs arguments de la ligne de commande."""
+    if len(morceaux) == 1 and os.path.isfile(morceaux[0]):
+        with open(morceaux[0], encoding="utf-8") as f:
+            return json.load(f)
+    hexa = "".join(morceaux)
+    try:
+        return json.loads(bytes.fromhex(hexa).decode("utf-8"))
+    except Exception:
+        raise SystemExit(T("Parties saisies mal reçues (%d morceau(x), %d caractères, début « %s »)",
+                           "Entered parts not received correctly (%d chunk(s), %d characters, start \"%s\")")
+                         % (len(morceaux), len(hexa), hexa[:40]))
+
+
+def verifier_tessitures(chemin, entree, sortie):
+    """Bouton « Vérifier » de l'éditeur des parties transposées : mêmes contrôles que la fenêtre
+    d'export, avec les parties saisies dans l'éditeur (pas encore enregistrées dans la partition).
+    entree = {"voix": {propriété: valeur}, "jeton": …}, en JSON encodé façon URL (ou chemin d'un fichier JSON) ;
+    résultat écrit en JSON dans « sortie », avec le même jeton."""
+    res = {"parties": [], "alertes": []}
+    try:
+        cfg = charger_config(chemin)
+        del ERREURS_PROPRIETES[:]                      # propriétés enregistrées : remplacées par l'éditeur
+        donnees = lire_entree_verif(entree)
+        res["jeton"] = donnees.get("jeton", "")
+        saisies = donnees.get("voix", {})
+        voix = {}
+        for instrument, valeur in saisies.items():
+            if not (valeur or "").strip():
+                continue
+            try:
+                voix[instrument] = analyser_propriete(instrument, valeur)
+            except SystemExit as e:
+                res["alertes"].append(str(e))
+        cfg["voix"] = voix
+        lignes, _ = plan_export(chemin, cfg)
+        for _, d in lignes:
+            if d:
+                res["parties"].append({"nom": d["nom"], "tessiture": d.get("tessiture", ""),
+                                       "zones_hautes": d.get("zones_hautes") if d.get("basse") is not None else None})
+        res["alertes"] += list(ERREURS_PROPRIETES) + list(ALERTES_TESSITURE)
+    except SystemExit as e:
+        res["alertes"].append(str(e))
+    except Exception:
+        import traceback
+        res["alertes"].append(T("Erreur inattendue : ", "Unexpected error: ") + traceback.format_exc())
+    with open(sortie, "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False)
+
+
 def main():
+    if "--verifier" in sys.argv:                       # --nom <partition> --verifier <entrée.json> <sortie.json>
+        i = sys.argv.index("--verifier")
+        entree, sortie = sys.argv[i + 1:-1], sys.argv[-1]
+        try:
+            cfg = json.load(open(FICHIER_CONFIG, encoding="utf-8"))
+            chemin = trouver_partition(cfg, sys.argv[1:i])
+            attendre_fin_enregistrement(chemin)
+        except SystemExit as e:
+            with open(sortie, "w", encoding="utf-8") as f:
+                try:
+                    jeton = lire_entree_verif(entree).get("jeton", "")
+                except BaseException:
+                    jeton = ""
+                json.dump({"parties": [], "alertes": [str(e)], "jeton": jeton}, f, ensure_ascii=False)
+            return
+        verifier_tessitures(chemin, entree, sortie)
+        return
     try:
         cfg = json.load(open(FICHIER_CONFIG, encoding="utf-8"))
         chemin = trouver_partition(cfg, sys.argv[1:])

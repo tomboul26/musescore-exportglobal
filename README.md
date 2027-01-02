@@ -102,8 +102,9 @@ When only some instruments are exported, the files of the other instruments alre
 
 - **+** next to a part adds a transposed part made from that instrument;
 - for each one: part **name** (empty = automatic), **key**, **clef** and **octave** from lists;
-- **Bass** box and **lowest note (concert)**: see "Bass transposition" below. Type the note (`Ab1` or `lab0`) or pick it from the **▾** menu (baritone sax, bass sax, bass clarinet…). The same note in the other notation is shown next to it, in red if it is implausibly low; empty = Db2 (réb1);
+- **Raise low notes** box (word `basse` in the property) and **lowest note (concert)**: for an instrument that does not go as low as the source part, for example a tuba part played on baritone sax; not needed for a bass. See "Bass transposition" below. Type the note (`Ab1` or `lab0`) or pick it from the **▾** menu (baritone sax, bass sax, bass clarinet…). The same note in the other notation is shown next to it, in red if it is implausibly low; empty = Db2 (réb1);
 - the final name of each part is shown on the right; two parts with the same name are flagged;
+- **Check ranges** saves the score, then runs the same checks as the export window on the parts as entered: the written range is shown to the right of each part, and the warnings (doubtful octave, notes below a saxophone's low Bb or below a bass's concert low E (tuba, sousaphone, bass guitar: written F# for a Bb bass), passages raised by "basse") below the list;
 - **✕** removes a transposed part, **Save** writes everything to the score properties (undo with Ctrl+Z).
 
 The parts are stored in the score properties (*File > Score properties*): see "Property syntax" at the end of this document. If an instrument has been renamed, the editor offers to delete the old properties that no longer match anything.

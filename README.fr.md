@@ -102,8 +102,9 @@ Lors d'un export limité à certains instruments, les fichiers des autres instru
 
 - **+** à côté d'une partie ajoute une partie transposée tirée de cet instrument ;
 - pour chacune : **nom** de la partie (vide = automatique), **tonalité**, **clé** et **octave** dans des listes ;
-- case **Basse** et **note la plus grave (réelle)** : voir « Transposition basse » ci-dessous. La note se tape (`lab0` ou `Ab1`) ou se choisit dans le menu **▾** (sax baryton, sax basse, clarinette basse…). L'équivalent dans l'autre notation s'affiche à côté, en rouge si la note est invraisemblablement grave ; vide = réb1 (Db2) ;
+- case **Remonter les graves** (mot `basse` dans la propriété) et **note la plus grave (réelle)** : pour un instrument qui descend moins bas que la voix d'origine, par exemple une voix de tuba jouée au sax baryton ; inutile pour une basse. Voir « Transposition basse » ci-dessous. La note se tape (`lab0` ou `Ab1`) ou se choisit dans le menu **▾** (sax baryton, sax basse, clarinette basse…). L'équivalent dans l'autre notation s'affiche à côté, en rouge si la note est invraisemblablement grave ; vide = réb1 (Db2) ;
 - le nom final de chaque partie s'affiche à droite ; deux parties du même nom sont signalées ;
+- **Vérifier les tessitures** enregistre la partition puis fait les mêmes contrôles que la fenêtre d'export, avec les parties telles qu'elles sont saisies : la tessiture lue s'affiche à droite de chaque partie, et les alertes (octave douteuse, notes sous le sib grave d'un saxophone ou sous le mi grave réel d'une basse (tuba, sousaphone, basse électrique : fa# écrit pour une basse en Sib), passages montés en « basse ») sous la liste ;
 - **✕** supprime une partie transposée, **Enregistrer** écrit le tout dans les propriétés de la partition (annulable avec Ctrl+Z).
 
 Les parties sont enregistrées dans les propriétés de la partition (*Fichier > Propriétés de la partition*) : voir « Syntaxe des propriétés » en fin de document. Si un instrument a été renommé, l'éditeur propose de supprimer les anciennes propriétés qui ne correspondent plus à rien.
